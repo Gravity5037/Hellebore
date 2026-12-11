@@ -1,0 +1,7 @@
+Ref: GEM-g1-002
+From: Gemini
+Received: 2026-12-11 18:28
+Label: raw paste by operator, not independently verified
+Sha256: 8bf3de32f3285be049320c4e45476f22405e141cb63cd52a6f99bafd6a7ae1cd
+-----
+powershell -ExecutionPolicy Bypass -File .\docs\archive\archive-paste.ps1 -Ref "GEM-g1-002" -From "Gemini" -Force
