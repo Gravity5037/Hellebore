@@ -1,7 +1,26 @@
-Ref: GEM-g1-002
+﻿HANDOFF: GEM-g1-002
 From: Gemini
-Received: 2026-12-11 18:28
-Label: raw paste by operator, not independently verified
-Sha256: 8bf3de32f3285be049320c4e45476f22405e141cb63cd52a6f99bafd6a7ae1cd
------
-powershell -ExecutionPolicy Bypass -File .\docs\archive\archive-paste.ps1 -Ref "GEM-g1-002" -From "Gemini" -Force
+Date: 2026-12-11
+Supersedes: GEM-g1-001
+Active Branch: rewrite (PC `bigbitch` @ 840abfa | Laptop `desktop-s2pe0mc` @ 7fa31fc)
+
+Milestone: Live Cross-Device Mesh (`GibberLink`) Verified
+- Established a working Tailscale private mesh between PC (`bigbitch`) and Laptop (`desktop-s2pe0mc`).
+- Cleared Windows Tailscale lock on `bigbitch`, upgraded Tailscale to v1.106.4 on `desktop-s2pe0mc`, and removed defunct startup script `Launch_Orbital_Silent.vbs` on the laptop.
+- Opened Windows Firewall TCP port `8765` on `bigbitch` ("Orbital GibberLink Mesh").
+- Verified live WebSocket peering + shared-secret handshake (`ORBITAL_MESH_SECRET`) over Tailscale.
+
+Verified:
+- `bigbitch` (`100.106.101.72:8765`): `ORBITAL_NODE_ID=bigbitch`, listening on Tailscale IP with `shared-secret handshake is ON`.
+- `desktop-s2pe0mc` (`100.122.103.64:8765`): `ORBITAL_NODE_ID=laptop`, connected to `ws://100.106.101.72:8765` with 0% packet loss over Tailscale ping.
+- Other Tailscale nodes seen: `aperture` (`100.100.37.4`, linux, online), `jays-s25-ultra` (`100.92.104.7`, android, offline).
+- Repo state: `bigbitch` at `840abfa` (clean); `desktop-s2pe0mc` at `7fa31fc` (1 commit ahead of `origin/rewrite`: tempfile test isolation across 21 test suites).
+
+Unverified:
+- Persistent `.env` / launcher config for `ORBITAL_MESH_*` variables across reboots.
+- Live `OOSTATE.BIN` reconciliation over `GibberLink` and Node Capability Manifest enforcement.
+- Pushing `7fa31fc` from `desktop-s2pe0mc` to `origin/rewrite` and pulling on `bigbitch`.
+- Local ComfyUI / Nebula setup on `bigbitch`.
+
+SIGN-OFF:
+Gemini — 2026-12-11 — GEM-g1-002
