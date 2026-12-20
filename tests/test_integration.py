@@ -7,15 +7,20 @@ without a Windows host.
 import json
 import os
 import shutil
-import signal
-import subprocess
 import sys
-import time
 import urllib.error
 import urllib.request
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from tests._isolation import (  # noqa: E402
+    FakeServer, OwnedChild, unused_ports, wait_http_identity, wait_port,
+)
+
 BASE = "/tmp/orbtest_full"
+PORTS = {}  # filled in by main(): the ports this run really uses
 results = []
 
 
@@ -25,7 +30,7 @@ def check(name, cond, detail=""):
 
 
 def get(path, token=None):
-    r = urllib.request.Request(f"http://127.0.0.1:5000{path}")
+    r = urllib.request.Request(f"http://127.0.0.1:{PORTS['engine']}{path}")
     if token:
         r.add_header("Authorization", f"Bearer {token}")
     try:
@@ -50,22 +55,29 @@ def main():
     env["ORBITAL_QUIET"] = "1"
     env["ORBITAL_PEERS"] = ""  # no peers; we just need the listener up
 
-    fake = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "fake_ollama.py")])
-    time.sleep(0.8)
-    sup = subprocess.Popen([sys.executable, "-m", "core.supervisor"], cwd=ROOT, env=env)
+    # Ports the OS chose, and an identity only this run's engine can answer
+    # with: /api/ping reports the node id, so a stale engine from an earlier
+    # run (or any other program) cannot satisfy the wait below.
+    PORTS["engine"], PORTS["mesh"] = unused_ports(2)
+    nonce = uuid.uuid4().hex
+    env["ORBITAL_ENGINE_PORT"] = str(PORTS["engine"])
+    env["ORBITAL_MESH_PORT"] = str(PORTS["mesh"])
+    env["ORBITAL_NODE_ID"] = nonce
+
+    fake = FakeServer(os.path.join(ROOT, "tests", "fake_ollama.py"), "FAKE_OLLAMA")
+    sup = None
 
     try:
-        # wait for the engine to answer
-        up = False
-        for _ in range(60):
-            time.sleep(0.3)
-            st, _b = get("/api/ping")
-            if st == 200:
-                up = True
-                break
-        check("supervisor brought the engine up", up)
+        fake_up, fake_why = fake.wait_ready()
+        if not fake_up:
+            raise SystemExit(f"the fake Ollama did not start: {fake_why}")
+        env["ORBITAL_OLLAMA"] = fake.url
 
-        sys.path.insert(0, ROOT)
+        sup = OwnedChild([sys.executable, "-m", "core.supervisor"], cwd=ROOT, env=env)
+
+        up, up_why = wait_http_identity(sup, PORTS["engine"], nonce, timeout=30)
+        check("supervisor brought the engine up", up, up_why)
+
         from core import auth
 
         token = auth.get_token()
@@ -81,22 +93,14 @@ def main():
         # mesh listener
         import socket
 
-        s = socket.socket()
-        s.settimeout(2)
-        try:
-            s.connect(("127.0.0.1", 8765))
-            reachable = True
-        except Exception as e:
-            reachable = False
-        finally:
-            s.close()
-        check("mesh listener is up on 8765", reachable)
+        reachable = wait_port(sup, PORTS["mesh"], timeout=10)
+        check("mesh listener is up", reachable, f"port {PORTS['mesh']}")
 
         # engine bound to loopback only
         s = socket.socket()
         s.settimeout(2)
         try:
-            s.connect(("127.0.0.1", 5000))
+            s.connect(("127.0.0.1", PORTS["engine"]))
             loopback = True
         except Exception:
             loopback = False
@@ -105,13 +109,12 @@ def main():
         check("engine is reachable on loopback", loopback)
 
     finally:
-        for p in (sup, fake):
-            if p.poll() is None:
-                try:
-                    p.send_signal(signal.SIGTERM)
-                    p.wait(timeout=8)
-                except Exception:
-                    p.kill()
+        # The whole tree, ours only. SIGTERM on Windows kills just the
+        # supervisor, which never runs its own shutdown, and leaves the
+        # engine and mesh holding their ports.
+        for child in (sup, fake):
+            if child is not None:
+                child.stop()
 
     passed = sum(1 for _, ok in results if ok)
     print(f"\n{passed}/{len(results)} checks passed")
