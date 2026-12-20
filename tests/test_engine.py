@@ -15,12 +15,11 @@ Starts a fake Nucleus backend and the real engine, then checks:
 import json
 import os
 import shutil
-import signal
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -29,6 +28,11 @@ BASE = "/tmp/orbtest"
 sys.path.insert(0, ROOT)
 os.environ["ORBITAL_BASE"] = BASE
 
+from tests._isolation import (  # noqa: E402
+    FakeServer, OwnedChild, unused_ports, wait_http_identity,
+)
+
+PORTS = {}  # filled in by main(): the ports this run really uses
 results = []
 
 
@@ -38,7 +42,7 @@ def check(name, cond, detail=""):
 
 
 def req(path, method="GET", body=None, token=None, origin=None):
-    url = f"http://127.0.0.1:5000{path}"
+    url = f"http://127.0.0.1:{PORTS['engine']}{path}"
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, method=method)
     if data:
@@ -58,60 +62,27 @@ def main():
     shutil.rmtree(BASE, ignore_errors=True)
     os.makedirs(BASE, exist_ok=True)
 
-    procs = []
+    PORTS["engine"] = unused_ports(1)[0]
+    nonce = uuid.uuid4().hex
+
+    fake = FakeServer(os.path.join(HERE, "fake_ollama.py"), "FAKE_OLLAMA")
+    engine = None
     try:
-        procs.append(
-            subprocess.Popen([sys.executable, os.path.join(HERE, "fake_ollama.py")])
-        )
-        time.sleep(1.0)
+        fake_up, fake_why = fake.wait_ready()
+        if not fake_up:
+            raise SystemExit(f"the fake Ollama did not start: {fake_why}")
 
         env = dict(os.environ)
-        procs.append(
-            subprocess.Popen(
-                [sys.executable, "-m", "core.engine"], cwd=ROOT, env=env
-            )
-        )
+        env["ORBITAL_OLLAMA"] = fake.url
+        env["ORBITAL_ENGINE_PORT"] = str(PORTS["engine"])
+        env["ORBITAL_NODE_ID"] = nonce
 
-        # Wait for the engine to bind.
-        #
-        # The old loop accepted a 200 from ANY process on 5000. If the child
-        # died at bind -- which it does whenever something else holds the
-        # port -- a stale engine from an earlier run answered the ping, and
-        # the test then ran against a process that had never seen its token.
-        # Every token-bearing call returned 401 and the cause looked like an
-        # auth bug. Check the child is alive before trusting the response.
-        engine = procs[-1]
+        engine = OwnedChild([sys.executable, "-m", "core.engine"], cwd=ROOT, env=env)
 
-        # Give the child a moment to fail. A child that cannot bind dies in
-        # well under a second; a healthy one needs longer than that to come
-        # up. Checking before the ping means a dead child is caught on its
-        # first iteration instead of being masked by a stale responder.
-        time.sleep(1.0)
+        up, why = wait_http_identity(engine, PORTS["engine"], nonce, timeout=30)
+        if not up:
+            raise SystemExit(f"the engine did not come up: {why}")
 
-        ready = False
-        for _ in range(40):
-            if engine.poll() is not None:
-                raise SystemExit(
-                    "the engine child exited during startup with code "
-                    f"{engine.returncode}. Something else is on port 5000.\n"
-                    "Find it with:  netstat -ano | findstr :5000"
-                )
-            try:
-                req("/api/ping")
-                ready = True
-                break
-            except Exception:
-                time.sleep(0.25)
-                continue
-        if not ready:
-            raise SystemExit("the engine never answered /api/ping")
-        if engine.poll() is not None:
-            raise SystemExit(
-                "the engine child died just after answering /api/ping - "
-                "the response came from another process"
-            )
-
-        sys.path.insert(0, ROOT)
         from core import auth
 
         token = auth.get_token()
@@ -196,8 +167,7 @@ def main():
         )
 
         # 8 — kill the fake backend, chat must fail honestly
-        procs[0].terminate()
-        procs[0].wait(timeout=5)
+        fake.stop()
         time.sleep(0.5)
         st, body, _ = req("/api/chat", "POST", {"prompt": "still there?"}, token=token)
         resp = body.get("response", "")
@@ -215,13 +185,9 @@ def main():
         )
 
     finally:
-        for p in procs:
-            if p.poll() is None:
-                try:
-                    p.send_signal(signal.SIGTERM)
-                    p.wait(timeout=5)
-                except Exception:
-                    p.kill()
+        for child in (engine, fake):
+            if child is not None:
+                child.stop()
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)
