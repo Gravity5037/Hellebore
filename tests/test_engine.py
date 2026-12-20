@@ -14,7 +14,6 @@ Starts a fake Nucleus backend and the real engine, then checks:
 
 import json
 import os
-import shutil
 import sys
 import time
 import urllib.error
@@ -23,14 +22,15 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-BASE = "/tmp/orbtest"
 
 sys.path.insert(0, ROOT)
-os.environ["ORBITAL_BASE"] = BASE
 
 from tests._isolation import (  # noqa: E402
-    FakeServer, OwnedChild, unused_ports, wait_http_identity,
+    FakeServer, OwnedChild, temp_base, unused_ports, wait_http_identity,
 )
+
+BASE = temp_base("engine")
+os.environ["ORBITAL_BASE"] = BASE
 
 PORTS = {}  # filled in by main(): the ports this run really uses
 results = []
@@ -59,9 +59,6 @@ def req(path, method="GET", body=None, token=None, origin=None):
 
 
 def main():
-    shutil.rmtree(BASE, ignore_errors=True)
-    os.makedirs(BASE, exist_ok=True)
-
     PORTS["engine"] = unused_ports(1)[0]
     nonce = uuid.uuid4().hex
 

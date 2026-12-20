@@ -6,18 +6,18 @@ is not tested — the fake backend is instant, real video is minutes.
 """
 
 import os
-import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = "/tmp/orbtest_video"
+sys.path.insert(0, ROOT)
+
+from tests._isolation import FakeServer, temp_base, unused_port, within  # noqa: E402
+
+BASE = temp_base("video")
 os.environ["ORBITAL_BASE"] = BASE
 os.environ["ORBITAL_QUIET"] = "1"
 
-sys.path.insert(0, ROOT)
-
 from core import nebula, video  # noqa: E402
-from tests._isolation import FakeServer, unused_port  # noqa: E402
 
 results = []
 
@@ -33,8 +33,6 @@ def start_fake(extra=None):
 
 
 def main():
-    shutil.rmtree(BASE, ignore_errors=True)
-    os.makedirs(BASE, exist_ok=True)
     # Nothing listens here. It is also nebula's default endpoint, so a call
     # that forgets base= fails against a dead port instead of reaching whatever
     # else is on 8188 (a real ComfyUI, say).
@@ -159,8 +157,8 @@ def main():
                   f"{os.path.getsize(path)} bytes")
             check("the file has a video extension",
                   path.endswith(".webm"), os.path.basename(path))
-        check("video output dir is under the base dir",
-              video.OUTPUT_DIR.startswith(BASE), video.OUTPUT_DIR)
+        ok_dir, dir_detail = within(video.OUTPUT_DIR, BASE)
+        check("video output dir is under the base dir", ok_dir, dir_detail)
 
         # i2v end-to-end
         r2 = video.generate_video(

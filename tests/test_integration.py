@@ -6,7 +6,6 @@ without a Windows host.
 
 import json
 import os
-import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -16,10 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tests._isolation import (  # noqa: E402
-    FakeServer, OwnedChild, unused_ports, wait_http_identity, wait_port,
+    FakeServer, OwnedChild, temp_base, unused_ports, wait_http_identity, wait_port,
 )
 
-BASE = "/tmp/orbtest_full"
+BASE = temp_base("full")
 PORTS = {}  # filled in by main(): the ports this run really uses
 results = []
 
@@ -43,9 +42,6 @@ def get(path, token=None):
 
 
 def main():
-    shutil.rmtree(BASE, ignore_errors=True)
-    os.makedirs(BASE, exist_ok=True)
-
     # The test process itself must use the same data root as the supervisor
     # it spawns, otherwise it reads a different token file and log dir.
     os.environ["ORBITAL_BASE"] = BASE

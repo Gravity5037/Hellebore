@@ -9,6 +9,7 @@ down using only throwaway processes, so it needs no core imports.
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,7 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tests._isolation import (  # noqa: E402
-    FakeServer, OwnedChild, unused_ports, wait_http_identity, wait_port,
+    FakeServer, OwnedChild, is_within, temp_base, unused_ports,
+    wait_http_identity, wait_port, within,
 )
 
 results = []
@@ -101,6 +103,81 @@ def listening(port):
         return True
     except OSError:
         return False
+
+
+def containment_checks():
+    """Verify temp_base(), within(), and is_within() across edge cases."""
+    root = temp_base("contain")
+    nested = os.path.join(root, "sub", "clip.webm")
+    sibling = root + "_sibling"
+    outside = os.path.join(root, "..", "outside_dir")
+
+    ok, detail = within(root, root)
+    check("within() accepts the root itself", ok is True, detail)
+    ok, detail = within(os.path.join(root, "."), root)
+    check("within() accepts dot-suffixed root", ok is True, detail)
+    ok, detail = within(nested, root)
+    check("within() accepts a nested path", ok is True and is_within(nested, root), detail)
+
+    ok, detail = within(sibling, root)
+    check("within() rejects a sibling prefix trap",
+          ok is False and not is_within(sibling, root)
+          and os.path.basename(sibling).lower() in detail.lower()
+          and os.path.basename(root).lower() in detail.lower(),
+          detail)
+
+    ok, detail = within(outside, root)
+    check("within() rejects parent traversal",
+          ok is False and "outside_dir" in detail.lower()
+          and os.path.basename(root).lower() in detail.lower(),
+          detail)
+
+    ok, detail = within("", root)
+    check("within() rejects an empty path without crashing", ok is False, detail)
+
+    if os.name == "nt":
+        ok, detail = within(nested.upper(), root.lower())
+        check("within() handles Windows case differences", ok is True, detail)
+
+        drive = os.path.splitdrive(os.path.realpath(root))[0].upper()
+        other_drive = "Z:\\elsewhere\\clip.webm" if drive != "Z:" else "C:\\elsewhere\\clip.webm"
+        ok, detail = within(other_drive, root)
+        check("within() handles Windows cross-drive paths without crashing",
+              ok is False and other_drive in detail and root in detail, detail)
+
+    check("temp_base() creates its directory under the OS temp dir",
+          is_within(root, tempfile.gettempdir()), root)
+
+    # Verify atexit cleanup vs ORBITAL_TEST_KEEP=1 in child processes.
+    probe_code = (
+        f"import sys; sys.path.insert(0, {ROOT!r}); "
+        "from tests._isolation import temp_base; print(temp_base('probe'))"
+    )
+    env_clean = dict(os.environ)
+    env_clean.pop("ORBITAL_TEST_KEEP", None)
+    r_clean = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env_clean, capture_output=True, text=True, timeout=15,
+    )
+    clean_dir = r_clean.stdout.strip()
+    check("temp_base() removes its directory on normal exit",
+          r_clean.returncode == 0 and bool(clean_dir) and not os.path.exists(clean_dir),
+          clean_dir or r_clean.stderr.strip())
+
+    env_keep = dict(os.environ)
+    env_keep["ORBITAL_TEST_KEEP"] = "1"
+    r_keep = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env_keep, capture_output=True, text=True, timeout=15,
+    )
+    keep_dir = r_keep.stdout.strip()
+    try:
+        check("ORBITAL_TEST_KEEP=1 preserves temp_base() after exit",
+              r_keep.returncode == 0 and bool(keep_dir) and os.path.isdir(keep_dir),
+              keep_dir or r_keep.stderr.strip())
+    finally:
+        if keep_dir and os.path.exists(keep_dir):
+            shutil.rmtree(keep_dir, ignore_errors=True)
 
 
 def main():
@@ -207,6 +284,8 @@ def main():
 
         a, b = unused_ports(2)
         check("unused_ports returns distinct ports", a != b, f"{a}, {b}")
+
+        containment_checks()
     finally:
         decoy.shutdown()
         decoy.server_close()

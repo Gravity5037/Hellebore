@@ -23,6 +23,7 @@ could be taken before the child binds it. The engine path detects that (the
 child exits, or answers with the wrong identity) instead of hiding it.
 """
 
+import atexit
 import json
 import os
 import shutil
@@ -211,3 +212,46 @@ def wait_port(child, port, timeout=10.0):
         except OSError:
             time.sleep(0.2)
     return False
+
+
+def temp_base(name):
+    """Create a per-run test root under the OS temp dir and clean it on exit.
+
+    On Windows this lands in %TEMP% (per-user ACLs instead of world-writable
+    C:\\tmp) and gives every run a unique directory. Set ORBITAL_TEST_KEEP=1
+    to keep the directory on disk after the test exits.
+    """
+    path = tempfile.mkdtemp(prefix=f"orbtest_{name}_")
+
+    def _cleanup():
+        if os.environ.get("ORBITAL_TEST_KEEP", "").strip().lower() in ("1", "true", "yes"):
+            return
+        shutil.rmtree(path, ignore_errors=True)
+
+    atexit.register(_cleanup)
+    return path
+
+
+def within(path, root):
+    """(True, path) if `path` is at or inside `root`, else (False, detail).
+
+    Normalizes with realpath + normcase and checks containment via
+    os.path.commonpath(), handling Windows drive letters, case differences,
+    dot/dotdot segments, and sibling prefix traps without crashing on
+    cross-drive or invalid paths.
+    """
+    if not path or not root:
+        return False, f"{path!r} vs {root!r}: empty path"
+    try:
+        rp = os.path.normcase(os.path.realpath(path))
+        rr = os.path.normcase(os.path.realpath(root))
+        if os.path.commonpath([rp, rr]) == rr:
+            return True, str(path)
+        return False, f"{rp} is not under {rr}"
+    except (ValueError, OSError) as exc:
+        return False, f"{path} vs {root}: {exc}"
+
+
+def is_within(path, root):
+    """Boolean shorthand for within(path, root)[0]."""
+    return within(path, root)[0]

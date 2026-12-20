@@ -19,10 +19,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = "/tmp/orbtest_tools"
+sys.path.insert(0, ROOT)
+
+from tests._isolation import temp_base, within  # noqa: E402
+
+BASE = temp_base("tools")
 os.environ["ORBITAL_BASE"] = BASE
 os.environ["ORBITAL_QUIET"] = "1"
-sys.path.insert(0, ROOT)
 
 results = []
 
@@ -110,10 +113,6 @@ def serve(port):
 
 
 def main():
-    import shutil
-    shutil.rmtree(BASE, ignore_errors=True)
-    os.makedirs(BASE, exist_ok=True)
-
     # The fake model server listens on a port the OS chooses, and it starts
     # before core is imported so config.OLLAMA_BASE reads it from the
     # environment. It never touches 11434, which belongs to a real Ollama on
@@ -198,8 +197,8 @@ def main():
 
     # Relative paths resolve under the base directory.
     rel = tools.execute("list_files", {"path": "."})
-    check("relative paths resolve to the base directory",
-          rel["path"].startswith(BASE), rel["path"])
+    ok_rel, rel_detail = within(rel["path"], BASE)
+    check("relative paths resolve to the base directory", ok_rel, rel_detail)
 
     # ==================================================== error handling
     print("\n--- tool errors ---")
