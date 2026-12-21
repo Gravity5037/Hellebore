@@ -172,6 +172,29 @@ class H(BaseHTTPRequestHandler):
         self._json(200, {"prompt_id": pid, "number": 1, "node_errors": {}})
 
 
+def _announce(httpd):
+    """Tell the parent which port we really bound, and who we are.
+
+    Written only when FAKE_COMFY_READY_FILE is set, after the bind, via a
+    temp file and os.replace so the parent never reads a half-written file.
+    With FAKE_COMFY_PORT=0 this is the only way the parent learns the port.
+    """
+    path = os.environ.get("FAKE_COMFY_READY_FILE")
+    if not path:
+        return
+    info = {
+        "pid": os.getpid(),
+        "port": httpd.server_address[1],
+        "nonce": os.environ.get("FAKE_COMFY_NONCE", ""),
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(info, fh)
+    os.replace(tmp, path)
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("FAKE_COMFY_PORT", "8188"))
-    HTTPServer(("127.0.0.1", port), H).serve_forever()
+    httpd = HTTPServer(("127.0.0.1", port), H)
+    _announce(httpd)
+    httpd.serve_forever()

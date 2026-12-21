@@ -1,4 +1,5 @@
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
@@ -32,4 +33,28 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
 
-HTTPServer(("127.0.0.1", 11434), H).serve_forever()
+def _announce(httpd):
+    """Report the port we really bound, and who we are, to the parent.
+
+    Written only when FAKE_OLLAMA_READY_FILE is set, after the bind, through
+    a temp file and os.replace so the parent never reads a half-written file.
+    """
+    path = os.environ.get("FAKE_OLLAMA_READY_FILE")
+    if not path:
+        return
+    info = {
+        "pid": os.getpid(),
+        "port": httpd.server_address[1],
+        "nonce": os.environ.get("FAKE_OLLAMA_NONCE", ""),
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(info, fh)
+    os.replace(tmp, path)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("FAKE_OLLAMA_PORT", "11434"))
+    httpd = HTTPServer(("127.0.0.1", port), H)
+    _announce(httpd)
+    httpd.serve_forever()

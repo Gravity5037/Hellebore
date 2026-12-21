@@ -23,6 +23,7 @@ SUITES = [
     "test_backends.py",
     "test_nebula.py",
     "test_draw_api.py",
+    "test_isolation.py",
     "test_video.py",
     "test_tools.py",
     "test_accounts.py",

@@ -6,18 +6,16 @@ is not tested — the fake backend is instant, real video is minutes.
 """
 
 import os
-import shutil
-import signal
-import subprocess
 import sys
-import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = "/tmp/orbtest_video"
+sys.path.insert(0, ROOT)
+
+from tests._isolation import FakeServer, temp_base, unused_port, within  # noqa: E402
+
+BASE = temp_base("video")
 os.environ["ORBITAL_BASE"] = BASE
 os.environ["ORBITAL_QUIET"] = "1"
-
-sys.path.insert(0, ROOT)
 
 from core import nebula, video  # noqa: E402
 
@@ -29,36 +27,17 @@ def check(name, cond, detail=""):
     print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  — {detail}" if detail else ""))
 
 
-def start_fake(extra=None, port=8188):
-    env = dict(os.environ)
-    env["FAKE_COMFY_PORT"] = str(port)
-    env.update(extra or {})
-    return subprocess.Popen(
-        [sys.executable, os.path.join(ROOT, "tests", "fake_comfy.py")], env=env
-    )
-
-
-def wait_up(port=8188, timeout=10):
-    import socket
-
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        s = socket.socket()
-        s.settimeout(0.5)
-        try:
-            s.connect(("127.0.0.1", port))
-            return True
-        except Exception:
-            time.sleep(0.2)
-        finally:
-            s.close()
-    return False
+def start_fake(extra=None):
+    """A fake ComfyUI on a port the OS chose; see tests/_isolation.py."""
+    return FakeServer(os.path.join(ROOT, "tests", "fake_comfy.py"), "FAKE_COMFY", extra)
 
 
 def main():
-    shutil.rmtree(BASE, ignore_errors=True)
-    os.makedirs(BASE, exist_ok=True)
-    nebula.COMFY_BASE = "http://127.0.0.1:8188"
+    # Nothing listens here. It is also nebula's default endpoint, so a call
+    # that forgets base= fails against a dead port instead of reaching whatever
+    # else is on 8188 (a real ComfyUI, say).
+    dead = f"http://127.0.0.1:{unused_port()}"
+    nebula.COMFY_BASE = dead
 
     # ------------------------------------------------- frame-count snapping
     check("frame counts snap to 4n+1", video.snap_frames(50) == 49, str(video.snap_frames(50)))
@@ -135,11 +114,11 @@ def main():
     check("i2v length snaps to 4n+1", iframes == 33, str(iframes))
 
     # ---------------------------------------------- backend down
-    ok_down, detail_down = video.health(timeout=2)
+    ok_down, detail_down = video.health(timeout=2, base=dead)
     check("video health reports down when nothing is listening",
           ok_down is False, str(detail_down)[:60])
     try:
-        video.generate_video("x")
+        video.generate_video("x", base=dead)
         check("generate_video raises when the backend is down", False, "no exception")
     except nebula.NebulaError:
         check("generate_video raises when the backend is down", True)
@@ -147,17 +126,20 @@ def main():
     # ---------------------------------------------- backend up
     fake = start_fake()
     try:
-        if not wait_up():
-            check("fake ComfyUI started", False)
+        up, why = fake.wait_ready()
+        if not up:
+            check("fake ComfyUI started", False, why)
             return 1
-        check("fake ComfyUI started", True)
+        check("fake ComfyUI started", True,
+              f"port {fake.port}, pid {fake.proc.pid}/{fake.server_pid}")
 
-        ok, detail = video.health(timeout=3)
+        ok, detail = video.health(timeout=3, base=fake.url)
         check("video health is satisfied with all three files present",
               ok is True, str(detail)[:70])
 
         result = video.generate_video(
-            "a test clip", width=256, height=256, length=17, fps=8, steps=2
+            "a test clip", width=256, height=256, length=17, fps=8, steps=2,
+            base=fake.url,
         )
         check("video generation returns a result", isinstance(result, dict))
         check("the result reports frames", result.get("frames") == 17,
@@ -175,71 +157,65 @@ def main():
                   f"{os.path.getsize(path)} bytes")
             check("the file has a video extension",
                   path.endswith(".webm"), os.path.basename(path))
-        check("video output dir is under the base dir",
-              video.OUTPUT_DIR.startswith(BASE), video.OUTPUT_DIR)
+        ok_dir, dir_detail = within(video.OUTPUT_DIR, BASE)
+        check("video output dir is under the base dir", ok_dir, dir_detail)
 
         # i2v end-to-end
         r2 = video.generate_video(
             "animate", mode="i2v", image_name="start.png",
-            width=256, height=256, length=9, fps=8, steps=2,
+            width=256, height=256, length=9, fps=8, steps=2, base=fake.url,
         )
         check("i2v generation completes", bool(r2.get("path")), str(r2.get("path")))
         check("i2v result records the mode", r2.get("mode") == "i2v")
 
         try:
-            video.generate_video("x", mode="i2v")
+            video.generate_video("x", mode="i2v", base=fake.url)
             check("i2v without an image is refused", False, "no exception")
         except video.VideoError as exc:
             check("i2v without an image is refused", True, str(exc)[:40])
 
-        fake.terminate()
-        fake.wait(timeout=5)
-        time.sleep(0.4)
+        fake.stop()
 
         # ---- missing video models
         nov = start_fake({"FAKE_COMFY_NO_VIDEO": "1"})
         try:
-            if wait_up():
-                ok3, detail3 = video.health(timeout=3)
+            nov_up, nov_why = nov.wait_ready()
+            if nov_up:
+                ok3, detail3 = video.health(timeout=3, base=nov.url)
                 check("missing video models are reported",
                       ok3 is False and "no diffusion models" in str(detail3).lower(),
                       str(detail3)[:70])
                 try:
-                    video.generate_video("x")
+                    video.generate_video("x", base=nov.url)
                     check("generate_video refuses when models are missing", False,
                           "no exception")
                 except nebula.NebulaError as exc:
                     check("generate_video refuses when models are missing", True,
                           str(exc)[:50])
             else:
-                check("no-video fake started", False)
+                check("no-video fake started", False, nov_why)
         finally:
-            nov.terminate()
-            nov.wait(timeout=5)
+            nov.stop()
 
         # ---- backend error
         fail = start_fake({"FAKE_COMFY_FAIL": "1"})
         try:
-            if wait_up():
+            fail_up, fail_why = fail.wait_ready()
+            if fail_up:
                 try:
-                    video.generate_video("x", width=256, height=256, length=9, steps=1)
+                    video.generate_video("x", width=256, height=256, length=9, steps=1,
+                                         base=fail.url)
                     check("a video backend error surfaces", False, "no exception")
                 except nebula.NebulaError as exc:
                     check("a video backend error surfaces", True,
                           f"{type(exc).__name__}: {str(exc)[:40]}")
             else:
-                check("failing fake started", False)
+                check("failing fake started", False, fail_why)
         finally:
-            fail.terminate()
-            fail.wait(timeout=5)
+            fail.stop()
 
     finally:
-        if fake.poll() is None:
-            try:
-                fake.send_signal(signal.SIGTERM)
-                fake.wait(timeout=5)
-            except Exception:
-                fake.kill()
+        fake.stop()
 
     passed = sum(1 for _, ok_ in results if ok_)
     print(f"\n{passed}/{len(results)} checks passed")
