@@ -411,6 +411,7 @@ def ask(question, approve=None, model=None, timeout=300):
 
     steps = []
     called = set()
+    recent_names = []
 
     for step in range(MAX_STEPS):
         if step == WARN_AT:
@@ -494,6 +495,16 @@ def ask(question, approve=None, model=None, timeout=300):
         if verdict is True:
             cleaned = _clean_args(name, cleaned)
 
+        recent_names.append(name)
+        if len(recent_names) >= 4 and recent_names[-1] == recent_names[-3] and recent_names[-2] == recent_names[-4]:
+            messages.append({
+                "role": "system",
+                "content": "Stop calling tools. Give your final answer directly from the results already gathered.",
+            })
+            reply = nucleus.chat(messages, model=model, timeout=timeout)
+            _trace({"question": question[:200], "steps": len(steps), "outcome": "cycle-break", "reply": reply[:300]})
+            return {"answer": reply, "steps": steps, "calls_made": len(steps)}
+
         log.info(f"step {step + 1}: calling {name}")
         result = run_tool(name, cleaned)
 
@@ -509,14 +520,22 @@ def ask(question, approve=None, model=None, timeout=300):
 
     _trace({"question": question[:200], "steps": len(steps),
             "outcome": "out-of-steps"})
-    return {
-        "answer": (f"I stopped after {MAX_STEPS} tool calls without "
-                   f"reaching an answer. The tools returned: "
-                   + "; ".join(s["tool"] for s in steps)),
-        "steps": steps,
-        "calls_made": len(steps),
-        "exhausted": True,
-    }
+    messages.append({
+        "role": "system",
+        "content": "Tool budget reached. Synthesize the best direct answer now without calling any tools.",
+    })
+    try:
+        reply = nucleus.chat(messages, model=model, timeout=timeout)
+        return {"answer": reply, "steps": steps, "calls_made": len(steps)}
+    except Exception:
+        return {
+            "answer": (f"I stopped after {MAX_STEPS} tool calls without "
+                       f"reaching an answer. The tools returned: "
+                       + "; ".join(s["tool"] for s in steps)),
+            "steps": steps,
+            "calls_made": len(steps),
+            "exhausted": True,
+        }
 
 
 def handle(text, approve=None):
