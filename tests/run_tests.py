@@ -31,6 +31,7 @@ SUITES = [
     "test_identity.py",
     "test_engine.py",
     "test_mesh.py",
+    "test_hive.py",
     "test_supervisor.py",
     "test_integration.py",
 ]

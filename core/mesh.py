@@ -15,9 +15,10 @@ pretended to be.
 
 import asyncio
 import json
+import os
 import time
 
-from . import config, logutil
+from . import config, device, logutil
 
 try:
     import websockets
@@ -39,6 +40,7 @@ class Mesh:
             "ORBITAL_MESH_SECRET", ""
         )
         self.peers = {}  # peer_id -> websocket
+        self.peer_info = {}  # peer_id -> {device, url, ts}
         self._server = None
         self._tasks = []
         self._running = False
@@ -100,16 +102,36 @@ class Mesh:
                         return
                     peer_id = msg.get("from") or str(ws.remote_address)
                     self.peers[peer_id] = ws
+                    payload = msg.get("payload") or {}
+                    self.peer_info[peer_id] = {
+                        "device": payload.get("device") or {},
+                        "url": payload.get("url") or "",
+                        "ts": time.time(),
+                    }
+                    self._write_peer_snapshot()
                     log.info(f"peer joined: {peer_id} ({ws.remote_address})")
                     await self._send(
                         ws,
                         "welcome",
-                        {"node": self.node_id, "peers": list(self.peers)},
+                        {
+                            "node": self.node_id,
+                            "peers": list(self.peers),
+                            "device": self._device_snapshot(),
+                        },
                     )
                 elif mtype == "ping":
                     await self._send(ws, "pong", {"t": msg.get("ts")})
                 elif mtype == "pong":
                     pass
+                elif mtype == "relay":
+                    payload = msg.get("payload") or {}
+                    target = payload.get("to")
+                    if target and target in self.peers and target != peer_id:
+                        await self._send(self.peers[target], "relay", {**payload, "from": peer_id})
+                    else:
+                        for pid, pws in list(self.peers.items()):
+                            if pid != peer_id:
+                                await self._send(pws, "relay", {**payload, "from": peer_id})
                 else:
                     log.info(f"{peer_id or 'anon'} -> {mtype}")
         except Exception as exc:
@@ -117,7 +139,26 @@ class Mesh:
         finally:
             if peer_id and self.peers.get(peer_id) is ws:
                 del self.peers[peer_id]
+                self.peer_info.pop(peer_id, None)
+                self._write_peer_snapshot()
                 log.info(f"peer left: {peer_id}")
+
+    def _device_snapshot(self):
+        try:
+            return device.summary()
+        except Exception:
+            return {}
+
+    def _write_peer_snapshot(self):
+        try:
+            os.makedirs(config.STATE_DIR, exist_ok=True)
+            path = os.path.join(config.STATE_DIR, "mesh_peers.json")
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"node": self.node_id, "peers": self.peer_info, "ts": time.time()}, fh)
+            os.replace(tmp, path)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------- dialer
     async def _dial_forever(self, url):
@@ -125,7 +166,15 @@ class Mesh:
         while self._running:
             try:
                 async with websockets.connect(url, open_timeout=5) as ws:
-                    await self._send(ws, "hello", {"secret": self.secret, "node": self.node_id})
+                    await self._send(
+                        ws,
+                        "hello",
+                        {
+                            "secret": self.secret,
+                            "node": self.node_id,
+                            "device": self._device_snapshot(),
+                        },
+                    )
                     raw = await asyncio.wait_for(ws.recv(), timeout=5)
                     reply = json.loads(raw)
                     if reply.get("type") == "error":

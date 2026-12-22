@@ -335,14 +335,23 @@ class Handler(BaseHTTPRequestHandler):
     # -- helpers
     def _origin(self):
         origin = self.headers.get("Origin")
-        return origin if origin in ALLOWED_ORIGINS else None
+        if origin in ALLOWED_ORIGINS:
+            return origin
+        try:
+            from . import hive
+
+            if hive.is_allowed_hive_origin(origin):
+                return origin
+        except Exception:
+            pass
+        return None
 
     def _cors(self):
         origin = self._origin()
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hive-Secret")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
     def _bind_user(self):
@@ -388,6 +397,36 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
         self._json(401, {"error": "missing or invalid token"})
+        return False
+
+    def _hive_authed(self):
+        """Authorize /api/hive/* routes: X-Hive-Secret, owner/admin login, or local token."""
+        from . import accounts, hive
+
+        secret_hdr = self.headers.get("X-Hive-Secret", "")
+        if secret_hdr and hive.check_secret(secret_hdr):
+            return True
+
+        if accounts.enabled():
+            cookie_token = self._cookies().get("orbital_session")
+            user = accounts.session_user(cookie_token) if cookie_token else None
+            if not user:
+                self._json(401, {"error": "admin login required for hive control"})
+                return False
+            if accounts.role_of(user) not in (accounts.OWNER, accounts.ADMIN):
+                self._json(403, {"error": "admin or owner required for hive control"})
+                return False
+            return True
+
+        header = self.headers.get("Authorization", "")
+        token = header[7:] if header.startswith("Bearer ") else ""
+        if not token:
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            token = q.get("token", [""])[0]
+        if auth.check(token):
+            return True
+
+        self._json(401, {"error": "missing or invalid hive credentials"})
         return False
 
     def _json(self, code, payload):
@@ -619,10 +658,13 @@ $("continue").onclick = () => { window.location.href = "/"; };
         """
         import glob
 
+        code_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         candidates = [
             os.path.join(config.GUI_DIR, "orbital.html"),
             os.path.join(config.GUI_DIR, "workstation.html"),
             os.path.join(config.BASE_DIR, "orbital.html"),
+            os.path.join(code_root, "gui", "orbital.html"),
+            os.path.join(code_root, "gui", "workstation.html"),
         ]
         # Fall back to whatever single-file UI is around.
         for pattern in ("orbital.html", "workstation.html"):
@@ -747,6 +789,229 @@ $("continue").onclick = () => { window.location.href = "/"; };
   });
 })();
 </script>
+<div id="hive-panel" style="display:none;position:fixed;right:18px;bottom:64px;
+     z-index:801;width:380px;max-width:94vw;max-height:76vh;overflow:auto;
+     background:rgba(10,14,24,.94);border:1px solid rgba(255,255,255,.12);
+     border-radius:16px;padding:16px;backdrop-filter:blur(20px);
+     font:13px/1.5 'Segoe UI',system-ui,sans-serif;color:#F0F4FF">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+    <strong style="font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#93C5FD">Private Hive</strong>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button id="hive-tab-nodes" style="padding:3px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:#2563EB;color:#fff;font:11px inherit;cursor:pointer">Nodes</button>
+      <button id="hive-tab-relay" style="padding:3px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#F0F4FF;font:11px inherit;cursor:pointer">Relay</button>
+      <button id="hive-tab-cams" style="padding:3px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#F0F4FF;font:11px inherit;cursor:pointer">Cams</button>
+      <span id="hive-close" style="cursor:pointer;color:#94A3B8;padding:0 4px">x</span>
+    </div>
+  </div>
+  <div id="hive-self-banner" style="font-size:11px;color:#94A3B8;margin-bottom:10px;padding:8px;border-radius:10px;background:rgba(255,255,255,.04)">Detecting device...</div>
+  <div id="hive-view-nodes">
+    <div id="hive-node-list"></div>
+    <div style="display:flex;gap:6px;margin-top:10px">
+      <input id="hive-peer-input" placeholder="http://100.x.y.z:5000" style="flex:1;padding:7px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:12px inherit">
+      <button id="hive-peer-add" style="padding:7px 12px;border-radius:8px;border:none;background:#2563EB;color:#fff;font:600 12px inherit;cursor:pointer">Add</button>
+    </div>
+    <button id="hive-refresh" style="margin-top:8px;width:100%;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:transparent;color:#CBD5E1;font:12px inherit;cursor:pointer">Refresh Roster</button>
+  </div>
+  <div id="hive-view-relay" style="display:none">
+    <select id="hive-target" style="width:100%;padding:7px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0B1020;color:#F0F4FF;font:12px inherit;margin-bottom:8px"></select>
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <input id="hive-prompt" placeholder="Ask target node or send note..." style="flex:1;padding:7px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:12px inherit">
+      <button id="hive-ask-btn" style="padding:7px 11px;border-radius:8px;border:none;background:#8B5CF6;color:#fff;font:600 12px inherit;cursor:pointer">Ask</button>
+      <button id="hive-note-btn" style="padding:7px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#F0F4FF;font:12px inherit;cursor:pointer">Note</button>
+    </div>
+    <pre id="hive-reply" style="white-space:pre-wrap;font:12px/1.4 monospace;background:rgba(0,0,0,.35);padding:8px;border-radius:8px;max-height:140px;overflow:auto;margin:0 0 8px"></pre>
+    <div id="hive-inbox" style="font-size:11px;color:#94A3B8;max-height:120px;overflow:auto"></div>
+  </div>
+  <div id="hive-view-cams" style="display:none">
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <button id="hcam-local" style="flex:1;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:transparent;color:#F0F4FF;font:12px inherit;cursor:pointer">This Device</button>
+      <button id="hcam-pc" style="flex:1;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:transparent;color:#F0F4FF;font:12px inherit;cursor:pointer">PC Cam</button>
+      <button id="hcam-phone" style="flex:1;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:transparent;color:#F0F4FF;font:12px inherit;cursor:pointer">Phone Cam</button>
+    </div>
+    <input id="hcam-pc-url" placeholder="PC stream URL (http://100.x:8099/stream?t=...)" style="width:100%;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:11px inherit;margin-bottom:6px">
+    <input id="hcam-phone-url" placeholder="Phone stream URL (http://100.x:8080/video)" style="width:100%;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:11px inherit;margin-bottom:8px">
+    <video id="hcam-vid" autoplay playsinline muted style="display:none;width:100%;border-radius:10px;background:#000"></video>
+    <img id="hcam-img" alt="camera feed" style="display:none;width:100%;border-radius:10px;background:#000">
+  </div>
+  <div id="hive-msg" style="margin-top:8px;font-size:12px"></div>
+</div>
+<button id="hive-open" style="display:none;position:fixed;right:112px;bottom:18px;
+        z-index:799;padding:10px 16px;border:none;border-radius:999px;
+        background:linear-gradient(115deg,#2563EB,#06B6D4);color:#fff;
+        font:600 12px inherit;cursor:pointer">Hive</button>
+<script>
+(function(){
+  const $ = (id) => document.getElementById(id);
+  let camStream = null;
+  function hdrs(json){
+    const h = {};
+    if (json) h['Content-Type'] = 'application/json';
+    if (window.ORBITAL_TOKEN) h['Authorization'] = 'Bearer ' + window.ORBITAL_TOKEN;
+    return h;
+  }
+  function setMsg(t, ok){
+    $('hive-msg').textContent = t || '';
+    $('hive-msg').style.color = ok ? '#86EFAC' : '#FCA5A5';
+  }
+  function showTab(tab){
+    ['nodes','relay','cams'].forEach(k => {
+      $('hive-view-' + k).style.display = k === tab ? 'block' : 'none';
+      $('hive-tab-' + k).style.background = k === tab ? '#2563EB' : 'transparent';
+    });
+    if (tab !== 'cams') stopCam();
+  }
+  function stopCam(){
+    if (camStream){ camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+    $('hcam-vid').srcObject = null;
+    $('hcam-vid').style.display = 'none';
+    $('hcam-img').removeAttribute('src');
+    $('hcam-img').style.display = 'none';
+  }
+  async function loadHive(force){
+    try {
+      const r = await fetch('/api/hive/nodes' + (force ? '?force=1' : ''), {headers: hdrs(false)});
+      if (!r.ok){ setMsg('Hive access denied (' + r.status + ')', false); return; }
+      const d = await r.json();
+      const list = $('hive-node-list');
+      const sel = $('hive-target');
+      list.innerHTML = '';
+      sel.innerHTML = '';
+      (d.nodes || []).forEach(n => {
+        const dev = n.device || {};
+        if (n.self){
+          $('hive-self-banner').textContent =
+            'This node: ' + (dev.label || n.node_id) + ' | role: ' + (dev.role || 'node')
+            + (dev.tailscale_ip ? ' | Tailscale: ' + dev.tailscale_ip : ' | local only');
+        }
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);gap:6px';
+        const dot = n.online ? '#22C55E' : '#EF4444';
+        const info = document.createElement('div');
+        info.innerHTML = '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + dot + ';margin-right:6px"></span>'
+          + '<strong>' + n.node_id + '</strong>' + (n.self ? ' <em style="color:#94A3B8">(this)</em>' : '')
+          + '<div style="font-size:11px;color:#94A3B8">' + (dev.form_factor || 'node') + ' · ' + (dev.role || '') + (dev.tailscale_ip ? ' · ' + dev.tailscale_ip : '') + '</div>';
+        row.appendChild(info);
+        if (!n.self){
+          const acts = document.createElement('div');
+          acts.style.cssText = 'display:flex;gap:4px';
+          const sb = document.createElement('button');
+          sb.textContent = 'Sync';
+          sb.style.cssText = 'padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:transparent;color:#F0F4FF;font:11px inherit;cursor:pointer';
+          sb.onclick = async () => {
+            setMsg('Syncing from ' + n.node_id + '...', true);
+            const sr = await fetch('/api/hive/sync', {method:'POST', headers: hdrs(true), body: JSON.stringify({target: n.node_id})});
+            const sd = await sr.json();
+            setMsg(sr.ok ? ('Synced ' + n.node_id + ': ' + sd.before + ' -> ' + sd.after + ' records') : (sd.error || 'Sync failed'), sr.ok);
+          };
+          const rb = document.createElement('button');
+          rb.textContent = 'x';
+          rb.style.cssText = 'padding:4px 7px;border-radius:6px;border:1px solid rgba(255,255,255,.12);background:transparent;color:#FCA5A5;font:11px inherit;cursor:pointer';
+          rb.onclick = async () => {
+            await fetch('/api/hive/peers/remove', {method:'POST', headers: hdrs(true), body: JSON.stringify({url: n.url})});
+            loadHive(true);
+          };
+          acts.appendChild(sb);
+          acts.appendChild(rb);
+          row.appendChild(acts);
+        }
+        list.appendChild(row);
+        const opt = document.createElement('option');
+        opt.value = n.node_id;
+        opt.textContent = n.node_id + (n.online ? ' (online)' : ' (offline)');
+        sel.appendChild(opt);
+      });
+      const allOpt = document.createElement('option');
+      allOpt.value = 'all';
+      allOpt.textContent = 'All online nodes (note)';
+      sel.appendChild(allOpt);
+      loadMessages();
+    } catch(e){ setMsg('Hive load error: ' + e, false); }
+  }
+  async function loadMessages(){
+    try {
+      const r = await fetch('/api/hive/messages', {headers: hdrs(false)});
+      if (!r.ok) return;
+      const d = await r.json();
+      $('hive-inbox').innerHTML = (d.messages || []).slice(-8).reverse().map(m =>
+        '<div><strong>' + m.from + '</strong> → ' + m.to + ': ' + m.text + '</div>'
+      ).join('');
+    } catch(e){}
+  }
+  $('hive-tab-nodes').onclick = () => showTab('nodes');
+  $('hive-tab-relay').onclick = () => { showTab('relay'); loadMessages(); };
+  $('hive-tab-cams').onclick = () => {
+    showTab('cams');
+    $('hcam-pc-url').value = localStorage.getItem('hb_pc_url') || '';
+    $('hcam-phone-url').value = localStorage.getItem('hb_phone_url') || '';
+  };
+  $('hive-refresh').onclick = () => loadHive(true);
+  $('hive-peer-add').onclick = async () => {
+    const url = $('hive-peer-input').value.trim();
+    if (!url) return;
+    const r = await fetch('/api/hive/peers/add', {method:'POST', headers: hdrs(true), body: JSON.stringify({url})});
+    const d = await r.json();
+    setMsg(r.ok ? ('Added ' + d.url) : (d.error || 'Add failed'), r.ok);
+    if (r.ok){ $('hive-peer-input').value = ''; loadHive(true); }
+  };
+  $('hive-ask-btn').onclick = async () => {
+    const target = $('hive-target').value;
+    const prompt = $('hive-prompt').value.trim();
+    if (!prompt || target === 'all'){ setMsg('Pick a specific node for Ask', false); return; }
+    $('hive-reply').textContent = 'Asking ' + target + '...';
+    const r = await fetch('/api/hive/ask', {method:'POST', headers: hdrs(true), body: JSON.stringify({target, prompt})});
+    const d = await r.json();
+    $('hive-reply').textContent = r.ok ? ('[' + d.node + '] ' + d.response) : ('Error: ' + (d.error || r.status));
+  };
+  $('hive-note-btn').onclick = async () => {
+    const target = $('hive-target').value;
+    const text = $('hive-prompt').value.trim();
+    if (!text) return;
+    const r = await fetch('/api/hive/message', {method:'POST', headers: hdrs(true), body: JSON.stringify({target, text})});
+    const d = await r.json();
+    setMsg(r.ok ? ('Delivered to: ' + (d.delivered || []).join(', ')) : (d.error || 'Failed'), r.ok);
+    if (r.ok){ $('hive-prompt').value = ''; loadMessages(); }
+  };
+  $('hcam-local').onclick = async () => {
+    stopCam();
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({video:true, audio:false});
+      $('hcam-vid').srcObject = camStream;
+      $('hcam-vid').style.display = 'block';
+    } catch(e){ setMsg('Local cam error: ' + e.message, false); }
+  };
+  $('hcam-pc').onclick = () => {
+    stopCam();
+    const u = $('hcam-pc-url').value.trim();
+    localStorage.setItem('hb_pc_url', u);
+    if (!u){ setMsg('Enter PC stream URL first', false); return; }
+    $('hcam-img').src = u;
+    $('hcam-img').style.display = 'block';
+  };
+  $('hcam-phone').onclick = () => {
+    stopCam();
+    const u = $('hcam-phone-url').value.trim();
+    localStorage.setItem('hb_phone_url', u);
+    if (!u){ setMsg('Enter Phone stream URL first', false); return; }
+    $('hcam-img').src = u;
+    $('hcam-img').style.display = 'block';
+  };
+  $('hive-open').onclick = () => {
+    $('hive-panel').style.display = 'block';
+    $('hive-open').style.display = 'none';
+    loadHive(false);
+  };
+  $('hive-close').onclick = () => {
+    stopCam();
+    $('hive-panel').style.display = 'none';
+    $('hive-open').style.display = 'block';
+  };
+  fetch('/api/whoami').then(r => r.json()).then(w => {
+    if (!w.accounts_enabled || w.role === 'owner' || w.role === 'admin'){
+      $('hive-open').style.display = 'block';
+    }
+  }).catch(() => {});
+})();
+</script>
 """
 
         if "</body>" in html:
@@ -839,6 +1104,43 @@ $("continue").onclick = () => { window.location.href = "/"; };
             name = (q.get("name") or [""])[0]
             self._json(200, {"name": name.strip().lower(),
                              "taken": accounts.taken(name)})
+            return
+
+        if route.startswith("/api/hive/"):
+            if not self._hive_authed():
+                return
+            from . import hive
+
+            if route == "/api/hive/card":
+                self._json(200, hive.self_card(telemetry_data=telemetry()))
+                return
+            if route == "/api/hive/nodes":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                force = q.get("force", ["0"])[0] == "1"
+                self._json(200, {
+                    "self": config.node_id(),
+                    "nodes": hive.roster(force=force, telemetry_data=telemetry()),
+                    "secret_configured": bool(hive.hive_secret(create=False)),
+                })
+                return
+            if route == "/api/hive/messages":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                try:
+                    limit = int(q.get("limit", ["50"])[0])
+                except ValueError:
+                    limit = 50
+                self._json(200, {"messages": hive.list_messages(limit=limit)})
+                return
+            if route == "/api/hive/state":
+                raw = store().export_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self._cors()
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._json(404, {"error": "unknown hive route"})
             return
 
         if not self._authed():
@@ -1146,6 +1448,85 @@ $("continue").onclick = () => { window.location.href = "/"; };
             self.send_header("Location", "/")
             self.end_headers()
             return
+
+        if route.startswith("/api/hive/"):
+            if not self._hive_authed():
+                return
+            from . import hive
+
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > 1_000_000:
+                self._json(413, {"error": "payload too large"})
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+            try:
+                payload = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid JSON"})
+                return
+
+            try:
+                if route == "/api/hive/peers/add":
+                    url = hive.add_peer(payload.get("url", ""))
+                    self._json(200, {"ok": True, "url": url, "peers": hive.configured_peers()})
+                    return
+                if route == "/api/hive/peers/remove":
+                    removed = hive.remove_peer(payload.get("url", ""))
+                    self._json(200, {"ok": True, "removed": removed, "peers": hive.configured_peers()})
+                    return
+                if route == "/api/hive/ask":
+                    target = str(payload.get("target", "")).strip()
+                    prompt = str(payload.get("prompt", "")).strip()
+                    if not target or not prompt:
+                        self._json(400, {"error": "target and prompt are required"})
+                        return
+                    res = hive.ask_node(target, prompt, use_llm=bool(payload.get("llm", True)))
+                    self._json(200, res)
+                    return
+                if route == "/api/hive/exec":
+                    prompt = str(payload.get("prompt", "")).strip()
+                    if not prompt:
+                        self._json(400, {"error": "prompt is required"})
+                        return
+                    sender = str(payload.get("from", "hive-peer"))
+                    reply, meta = handle_prompt(prompt, use_llm=bool(payload.get("llm", True)))
+                    hive.record_message(sender, config.node_id(), prompt, kind="exec", meta={"ok": True})
+                    self._json(200, {"node": config.node_id(), "response": reply, "meta": meta})
+                    return
+                if route == "/api/hive/message":
+                    target = str(payload.get("target", "all")).strip()
+                    text = str(payload.get("text", "")).strip()
+                    if not text:
+                        self._json(400, {"error": "text is required"})
+                        return
+                    res = hive.send_message(target, text, kind=str(payload.get("kind", "note")))
+                    self._json(200, res)
+                    return
+                if route == "/api/hive/inbox":
+                    msg = hive.record_message(
+                        payload.get("from", "hive-peer"),
+                        payload.get("to", config.node_id()),
+                        payload.get("text", ""),
+                        kind=payload.get("kind", "note"),
+                    )
+                    self._json(200, {"ok": True, "message": msg})
+                    return
+                if route == "/api/hive/sync":
+                    target = str(payload.get("target", "")).strip()
+                    if not target:
+                        self._json(400, {"error": "target is required"})
+                        return
+                    res = hive.sync_from_node(target, strategy=str(payload.get("strategy", "merge")))
+                    self._json(200, res)
+                    return
+                self._json(404, {"error": "unknown hive route"})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._json(502, {"error": str(exc)})
+                return
 
         if not self._authed():
             return
@@ -1587,7 +1968,10 @@ def serve():
     if not any(b.probe()["reachable"] for b in pool):
         log.warn("No ComfyUI backend reachable; /api/draw and /api/video will 503")
 
-    httpd = ThreadingHTTPServer((config.ENGINE_HOST, config.ENGINE_PORT), Handler)
+    from . import hive
+
+    listen_host = hive.bind_host()
+    httpd = ThreadingHTTPServer((listen_host, config.ENGINE_PORT), Handler)
     httpd.daemon_threads = True
     # Logged AFTER the bind, and from the bound socket. Printing this
     # before the bind reported an intention as a fact: a child that died
