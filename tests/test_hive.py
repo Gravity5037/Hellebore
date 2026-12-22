@@ -191,10 +191,20 @@ def main():
               st == 200 and card.get("node_id") == "node-phone" and isinstance(card.get("device"), dict),
               str(card.get("device", {}).get("label")))
 
-        # Owner UI contains Hive panel
+        # Owner UI contains Hive panel + secret pairing control
         st, html, _ = http_req(url_a, "/", opener=owner_op)
         check("authenticated owner UI injects Hive panel",
-              st == 200 and 'id="hive-panel"' in html and 'id="hive-open"' in html)
+              st == 200 and 'id="hive-panel"' in html and 'id="hive-open"' in html and 'id="hive-secret-input"' in html)
+
+        # Hive secret update gate
+        st, _, _ = http_req(url_a, "/api/hive/secret", "POST", body={"secret": "short"}, opener=owner_op)
+        check("short hive secret is rejected (400)", st == 400, f"got {st}")
+        st, _, _ = http_req(url_a, "/api/hive/secret", "POST", body={"secret": SECRET}, opener=member_op)
+        check("member cannot change hive secret (403)", st == 403, f"got {st}")
+        st, sec_res, _ = http_req(url_a, "/api/hive/secret", "POST", body={"secret": SECRET}, opener=owner_op)
+        check("owner can save hive secret without echoing it",
+              st == 200 and sec_res.get("ok") is True and SECRET not in json.dumps(sec_res),
+              str(sec_res))
 
         # Add node-phone as peer of node-hub and inspect roster
         st, add_res, _ = http_req(url_a, "/api/hive/peers/add", "POST", body={"url": url_b}, opener=owner_op)

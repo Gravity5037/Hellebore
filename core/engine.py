@@ -826,6 +826,10 @@ $("continue").onclick = () => { window.location.href = "/"; };
       <input id="hive-peer-input" placeholder="http://100.x.y.z:5000" style="flex:1;padding:7px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:12px inherit">
       <button id="hive-peer-add" style="padding:7px 12px;border-radius:8px;border:none;background:#2563EB;color:#fff;font:600 12px inherit;cursor:pointer">Add</button>
     </div>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <input id="hive-secret-input" type="password" placeholder="Shared hive secret..." style="flex:1;padding:7px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:12px inherit">
+      <button id="hive-secret-save" style="padding:7px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(139,92,246,.35);color:#fff;font:600 12px inherit;cursor:pointer">Pair</button>
+    </div>
     <button id="hive-refresh" style="margin-top:8px;width:100%;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:transparent;color:#CBD5E1;font:12px inherit;cursor:pointer">Refresh Roster</button>
   </div>
   <div id="hive-view-relay" style="display:none">
@@ -894,10 +898,16 @@ $("continue").onclick = () => { window.location.href = "/"; };
       sel.innerHTML = '';
       (d.nodes || []).forEach(n => {
         const dev = n.device || {};
+        const res = n.resources || {};
+        const bat = res.battery || dev.battery;
         if (n.self){
-          $('hive-self-banner').textContent =
-            'This node: ' + (dev.label || n.node_id) + ' | role: ' + (dev.role || 'node')
-            + (dev.tailscale_ip ? ' | Tailscale: ' + dev.tailscale_ip : ' | local only');
+          let parts = ['This node: ' + (dev.label || n.node_id), 'role: ' + (dev.role || 'node')];
+          if (dev.tailscale_ip) parts.push('Tailscale: ' + dev.tailscale_ip);
+          if (bat && bat.pct !== undefined && bat.pct !== null) parts.push('Battery: ' + bat.pct + '%');
+          if (res.ram_used_gb !== undefined && res.ram_total_gb !== undefined) parts.push('RAM: ' + res.ram_used_gb + '/' + res.ram_total_gb + ' GB');
+          if (d.secret_configured) parts.push('Hive key: set');
+          $('hive-self-banner').textContent = parts.join(' | ');
+          $('hive-secret-input').placeholder = d.secret_configured ? 'Hive secret set (paste to update)' : 'Paste shared hive secret...';
         }
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);gap:6px';
@@ -968,6 +978,14 @@ $("continue").onclick = () => { window.location.href = "/"; };
     const d = await r.json();
     setMsg(r.ok ? ('Added ' + d.url) : (d.error || 'Add failed'), r.ok);
     if (r.ok){ $('hive-peer-input').value = ''; loadHive(true); }
+  };
+  $('hive-secret-save').onclick = async () => {
+    const secret = $('hive-secret-input').value.trim();
+    if (!secret){ setMsg('Paste the shared hive secret first', false); return; }
+    const r = await fetch('/api/hive/secret', {method:'POST', headers: hdrs(true), body: JSON.stringify({secret})});
+    const d = await r.json();
+    setMsg(r.ok ? 'Hive secret saved — refreshing roster...' : (d.error || 'Failed to save secret'), r.ok);
+    if (r.ok){ $('hive-secret-input').value = ''; loadHive(true); }
   };
   $('hive-ask-btn').onclick = async () => {
     const target = $('hive-target').value;
@@ -1489,6 +1507,10 @@ $("continue").onclick = () => { window.location.href = "/"; };
                 if route == "/api/hive/peers/remove":
                     removed = hive.remove_peer(payload.get("url", ""))
                     self._json(200, {"ok": True, "removed": removed, "peers": hive.configured_peers()})
+                    return
+                if route == "/api/hive/secret":
+                    hive.set_secret(payload.get("secret", ""))
+                    self._json(200, {"ok": True, "secret_configured": True})
                     return
                 if route == "/api/hive/ask":
                     target = str(payload.get("target", "")).strip()

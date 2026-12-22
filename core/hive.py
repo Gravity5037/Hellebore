@@ -73,6 +73,27 @@ def hive_secret(create=False):
     return val
 
 
+def set_secret(raw_secret):
+    """Persist a new shared private-hive secret (0o600) and refresh roster cache."""
+    val = str(raw_secret or "").strip()
+    if len(val) < 8:
+        raise ValueError("hive secret must be at least 8 characters")
+    path = secret_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(val + "\n")
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    os.environ["ORBITAL_MESH_SECRET"] = val
+    with _LOCK:
+        _ROSTER_CACHE["ts"] = 0.0
+    return True
+
+
 def check_secret(candidate):
     """Constant-time check for X-Hive-Secret header."""
     expected = hive_secret(create=False)
@@ -260,6 +281,11 @@ def self_card(telemetry_data=None):
         "device": dev,
         "gpu": gpu_info,
         "nucleus": nuc,
+        "resources": {
+            k: telemetry_data.get(k)
+            for k in ("ram_pct", "ram_used_gb", "ram_total_gb", "cpu_pct", "battery")
+            if telemetry_data.get(k) is not None
+        },
         "capabilities": {
             "llm": bool(nuc.get("reachable")),
             "gpu": bool(gpu_info.get("detected")),
