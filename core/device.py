@@ -77,7 +77,16 @@ def is_lan_ip(ip):
         addr = ipaddress.IPv4Address(str(ip).strip())
     except ValueError:
         return False
-    if addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+    if (
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_unspecified
+        or addr.is_multicast
+        or addr.is_reserved
+    ):
+        return False
+    octets = addr.packed
+    if octets[0] == 255 or octets[3] == 255:
         return False
     if addr in TAILSCALE_NET:
         return False
@@ -87,6 +96,19 @@ def is_lan_ip(ip):
 def _extract_ipv4s(text):
     seen = []
     for match in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text or ""):
+        try:
+            ip = str(ipaddress.IPv4Address(match))
+        except ValueError:
+            continue
+        if ip not in seen:
+            seen.append(ip)
+    return seen
+
+
+def _extract_inet_ipv4s(text):
+    """Extract only interface addresses ('inet <ip>' / 'inet addr:<ip>'), ignoring netmasks/broadcast."""
+    seen = []
+    for match in re.findall(r"\binet(?:\s+addr:|\s+)((?:\d{1,3}\.){3}\d{1,3})\b", text or ""):
         try:
             ip = str(ipaddress.IPv4Address(match))
         except ValueError:
@@ -112,9 +134,9 @@ def _detect_network_ips(extra_ips=None):
 
     if not candidates and os.name != "nt":
         if shutil.which("ip"):
-            candidates.extend(_extract_ipv4s(_run(["ip", "-4", "addr", "show"], timeout=2)))
+            candidates.extend(_extract_inet_ipv4s(_run(["ip", "-4", "addr", "show"], timeout=2)))
         elif shutil.which("ifconfig"):
-            candidates.extend(_extract_ipv4s(_run(["ifconfig"], timeout=2)))
+            candidates.extend(_extract_inet_ipv4s(_run(["ifconfig"], timeout=2)))
 
     if not candidates:
         try:
@@ -194,22 +216,117 @@ def _probe_windows():
 
 
 def is_android_env(env=None, build_prop_exists=None):
-    """True when running on Android (e.g. inside Termux)."""
+    """True when running on Android (e.g. inside Termux or Chaquopy APK)."""
     env = os.environ if env is None else env
-    if env.get("TERMUX_VERSION") or env.get("ANDROID_ROOT") or env.get("ANDROID_DATA"):
+    if (
+        env.get("TERMUX_VERSION")
+        or env.get("ANDROID_ROOT")
+        or env.get("ANDROID_DATA")
+        or env.get("ORBITAL_ANDROID_APK")
+    ):
         return True
     if build_prop_exists is None:
         return os.path.exists("/system/build.prop")
     return bool(build_prop_exists)
 
 
-def classify_android_props(manufacturer="", model="", market_name="", device_name=""):
-    """Pure classifier for Android getprop values."""
+def read_apk_telemetry(env=None):
+    """Read native Android telemetry written by the Hellebore APK (if present)."""
+    env = os.environ if env is None else env
+    raw = env.get("ORBITAL_ANDROID_TELEMETRY", "").strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass
+    path = env.get("ORBITAL_ANDROID_TELEMETRY_FILE", "").strip()
+    if path and os.path.exists(path):
+        try:
+            data = json.load(open(path, "r", encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def parse_proc_meminfo(text):
+    """Parse Linux/Android /proc/meminfo into {ram_total_gb, ram_used_gb, ram_pct}."""
+    values = {}
+    for line in (text or "").splitlines():
+        parts = line.split(":")
+        if len(parts) != 2:
+            continue
+        key = parts[0].strip()
+        num = parts[1].strip().split()
+        if num and num[0].isdigit():
+            values[key] = int(num[0])  # kB
+    total_kb = values.get("MemTotal")
+    if not total_kb:
+        return {}
+    avail_kb = values.get("MemAvailable")
+    if avail_kb is None:
+        avail_kb = values.get("MemFree", 0) + values.get("Buffers", 0) + values.get("Cached", 0)
+    used_kb = max(0, total_kb - avail_kb)
+    return {
+        "ram_total_gb": round(total_kb / (1024 ** 2), 2),
+        "ram_used_gb": round(used_kb / (1024 ** 2), 2),
+        "ram_pct": round((used_kb / total_kb) * 100.0, 1),
+    }
+
+
+def read_battery():
+    """Read Android battery telemetry via APK bridge or Termux:API (best-effort)."""
+    apk = read_apk_telemetry()
+    if isinstance(apk.get("battery"), dict) and apk["battery"]:
+        return apk["battery"]
+    if shutil.which("termux-battery-status"):
+        out = _run(["termux-battery-status"], timeout=3)
+        if out.strip():
+            try:
+                raw = json.loads(out)
+                return {
+                    "pct": raw.get("percentage"),
+                    "status": raw.get("status"),
+                    "plugged": raw.get("plugged"),
+                    "temp_c": raw.get("temperature"),
+                }
+            except ValueError:
+                pass
+    return None
+
+
+def system_resources(base_dir=None):
+    """Stdlib RAM and storage probe (fallback when psutil is absent, e.g. Android/Termux)."""
+    info = {}
+    if os.path.exists("/proc/meminfo"):
+        info.update(parse_proc_meminfo(_read_text("/proc/meminfo")))
+    target = base_dir or config.BASE_DIR
+    try:
+        du = shutil.disk_usage(target)
+        if du.total > 0:
+            info["storage_total_gb"] = round(du.total / (1024 ** 3), 2)
+            info["storage_free_gb"] = round(du.free / (1024 ** 3), 2)
+            info["storage_pct"] = round(((du.total - du.free) / du.total) * 100.0, 1)
+    except OSError:
+        pass
+    bat = read_battery()
+    if bat:
+        info["battery"] = bat
+    return info
+
+
+def classify_android_props(manufacturer="", model="", market_name="", device_name="", android_version="", sdk=""):
+    """Pure classifier for Android getprop / Build values."""
     manufacturer = (manufacturer or "").strip()
     model = (market_name or model or device_name or "").strip()
     return {
         "manufacturer": manufacturer,
         "model": model,
+        "android_version": str(android_version or "").strip(),
+        "android_sdk": str(sdk or "").strip(),
         "form_factor": "phone",
         "has_battery": True,
         "ips": [],
@@ -217,17 +334,24 @@ def classify_android_props(manufacturer="", model="", market_name="", device_nam
 
 
 def _probe_android():
+    apk = read_apk_telemetry()
+
     def gp(prop):
         if not shutil.which("getprop"):
             return ""
         return _run(["getprop", prop], timeout=2).strip()
 
-    return classify_android_props(
-        manufacturer=gp("ro.product.manufacturer"),
-        model=gp("ro.product.model"),
-        market_name=gp("ro.product.marketname") or gp("ro.vendor.product.marketname"),
-        device_name=gp("ro.product.device"),
+    hw = classify_android_props(
+        manufacturer=apk.get("manufacturer") or gp("ro.product.manufacturer"),
+        model=apk.get("model") or gp("ro.product.model"),
+        market_name=apk.get("market_name") or gp("ro.product.marketname") or gp("ro.vendor.product.marketname"),
+        device_name=apk.get("device") or gp("ro.product.device"),
+        android_version=apk.get("android_version") or gp("ro.build.version.release"),
+        sdk=apk.get("android_sdk") or gp("ro.build.version.sdk"),
     )
+    if isinstance(apk.get("ips"), list):
+        hw["ips"] = [str(x) for x in apk["ips"] if x]
+    return hw
 
 
 def _read_text(path):
@@ -341,7 +465,7 @@ def detect(gpu_summary=None):
     manufacturer = hw.get("manufacturer") or ""
     model = hw.get("model") or ""
 
-    return {
+    res = {
         "hostname": socket.gethostname(),
         "node_id": node_id,
         "os": os_name,
@@ -356,6 +480,14 @@ def detect(gpu_summary=None):
         "lan_ips": lan_ips,
         "label": _build_label(node_id, form_factor, manufacturer, model),
     }
+    if hw.get("android_version"):
+        res["android_version"] = hw["android_version"]
+    if hw.get("android_sdk"):
+        res["android_sdk"] = hw["android_sdk"]
+    bat = read_battery()
+    if bat:
+        res["battery"] = bat
+    return res
 
 
 def summary(gpu_summary=None, force=False):

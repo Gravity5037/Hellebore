@@ -48,3 +48,11 @@ desktop.ini
 *.bak
 *_backup.py
 patch_*.py
+
+# --- android build output & synced repo copies ---
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/python/core/
+android/app/src/main/assets/gui/

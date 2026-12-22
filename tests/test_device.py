@@ -35,6 +35,30 @@ def main():
     check("is_lan_ip rejects loopback", not device.is_lan_ip("127.0.0.1"))
     check("is_lan_ip rejects link-local", not device.is_lan_ip("169.254.10.2"))
     check("is_lan_ip rejects Tailscale CGNAT", not device.is_lan_ip("100.106.101.72"))
+    check("is_lan_ip rejects netmasks", not device.is_lan_ip("255.255.255.0"))
+    check("is_lan_ip rejects broadcast", not device.is_lan_ip("10.0.0.255"))
+
+    ifconfig_sample = (
+        "wlan0: flags=4163<UP,BROADCAST,RUNNING>\n"
+        "        inet 10.0.0.195  netmask 255.255.255.0  broadcast 10.0.0.255\n"
+        "tun0: flags=4305<UP,POINTOPOINT,RUNNING>\n"
+        "        inet 100.92.104.7  netmask 255.255.255.255\n"
+    )
+    parsed_inet = device._extract_inet_ipv4s(ifconfig_sample)
+    check("_extract_inet_ipv4s ignores netmask and broadcast",
+          parsed_inet == ["10.0.0.195", "100.92.104.7"], str(parsed_inet))
+
+    mem_sample = "MemTotal:       12288000 kB\nMemFree:         2048000 kB\nMemAvailable:    6144000 kB\n"
+    mem = device.parse_proc_meminfo(mem_sample)
+    check("parse_proc_meminfo computes RAM GB and pct",
+          mem.get("ram_total_gb") == 11.72 and mem.get("ram_pct") == 50.0, str(mem))
+
+    apk_data = device.read_apk_telemetry(env={
+        "ORBITAL_ANDROID_TELEMETRY": '{"manufacturer":"samsung","model":"SM-S938U","battery":{"pct":84,"status":"DISCHARGING"}}'
+    })
+    check("read_apk_telemetry parses native APK JSON bridge",
+          apk_data.get("model") == "SM-S938U" and apk_data.get("battery", {}).get("pct") == 84,
+          str(apk_data))
 
     # --------------------------------------------------- Windows CIM classification
     desk = device.classify_windows_payload({

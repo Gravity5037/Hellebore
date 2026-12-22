@@ -72,6 +72,22 @@ def telemetry():
                 continue
     except ImportError:
         data["psutil"] = "not installed"
+        try:
+            from . import device as dev_mod
+
+            res = dev_mod.system_resources()
+            for key in ("ram_pct", "ram_used_gb", "ram_total_gb", "battery"):
+                if key in res:
+                    data[key] = res[key]
+            if "storage_free_gb" in res:
+                data["disk"] = {
+                    config.BASE_DIR: {
+                        "free_gb": res["storage_free_gb"],
+                        "pct": res["storage_pct"],
+                    }
+                }
+        except Exception:
+            pass
 
     ok, detail = nucleus.health(timeout=1.5)
     data["nucleus"] = {
