@@ -88,6 +88,13 @@ def telemetry():
     except Exception as exc:  # never let telemetry fail on a probe
         data["gpu"] = {"detected": False, "error": str(exc)}
 
+    try:
+        from . import device
+
+        data["device"] = device.summary(gpu_summary=data.get("gpu"))
+    except Exception as exc:  # never let telemetry fail on a probe
+        data["device"] = {"form_factor": "unknown", "error": str(exc)}
+
     return data
 
 

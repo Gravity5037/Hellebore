@@ -15,6 +15,7 @@ SUITES = [
     "test_merge.py",
     "test_continuity.py",
     "test_gpu.py",
+    "test_device.py",
     "test_artifacts.py",
     "test_dataset.py",
     "test_evals.py",
