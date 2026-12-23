@@ -82,6 +82,12 @@ class HelleboreService : Service() {
 
     private fun syncAssetsGui() {
         val targetGui = File(baseDir, "gui")
+        val updatedMarker = File(baseDir, "state/update_version.json")
+        val targetIndex = File(targetGui, "orbital.html")
+        // Keep self-updated gui/ intact across restarts; only unpack APK assets on fresh install.
+        if (updatedMarker.exists() && targetIndex.exists()) {
+            return
+        }
         copyAssetTree("gui", targetGui)
     }
 

@@ -831,6 +831,10 @@ $("continue").onclick = () => { window.location.href = "/"; };
       <button id="hive-secret-save" style="padding:7px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(139,92,246,.35);color:#fff;font:600 12px inherit;cursor:pointer">Pair</button>
     </div>
     <button id="hive-refresh" style="margin-top:8px;width:100%;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:transparent;color:#CBD5E1;font:12px inherit;cursor:pointer">Refresh Roster</button>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <button id="hive-update-btn" style="flex:1;padding:6px;border-radius:8px;border:1px solid rgba(6,182,212,.4);background:rgba(6,182,212,.16);color:#67E8F9;font:600 12px inherit;cursor:pointer">Check &amp; Update</button>
+      <button id="hive-login-btn" style="flex:1;padding:6px;border-radius:8px;border:1px solid rgba(255,61,154,.4);background:rgba(255,61,154,.14);color:#F9A8D4;font:600 12px inherit;cursor:pointer">Enable Login</button>
+    </div>
   </div>
   <div id="hive-view-relay" style="display:none">
     <select id="hive-target" style="width:100%;padding:7px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0B1020;color:#F0F4FF;font:12px inherit;margin-bottom:8px"></select>
@@ -987,6 +991,33 @@ $("continue").onclick = () => { window.location.href = "/"; };
     setMsg(r.ok ? 'Hive secret saved — refreshing roster...' : (d.error || 'Failed to save secret'), r.ok);
     if (r.ok){ $('hive-secret-input').value = ''; loadHive(true); }
   };
+  $('hive-update-btn').onclick = async () => {
+    setMsg('Checking GitHub for updates...', true);
+    try {
+      const cr = await fetch('/api/hive/update/check', {headers: hdrs(false)});
+      const cd = await cr.json();
+      if (!cr.ok){ setMsg(cd.error || 'Update check failed', false); return; }
+      if (!cd.update_available){
+        setMsg('Up to date (' + (cd.remote_short || cd.local_short) + ')', true);
+        return;
+      }
+      setMsg('Updating to ' + cd.remote_short + ' (' + (cd.remote_message || '') + ')...', true);
+      const ur = await fetch('/api/hive/update', {method:'POST', headers: hdrs(true), body: JSON.stringify({branch: cd.branch})});
+      const ud = await ur.json();
+      if (!ur.ok){ setMsg(ud.error || 'Update failed', false); return; }
+      setMsg('Updated to ' + (ud.short_sha || cd.remote_short) + '! ' + (window.HelleboreAndroid ? 'Restarting app...' : 'Restart Hellebore to load.'), true);
+      if (window.HelleboreAndroid && window.HelleboreAndroid.restartApp){
+        setTimeout(() => window.HelleboreAndroid.restartApp(), 1200);
+      }
+    } catch(e){ setMsg('Update error: ' + e, false); }
+  };
+  $('hive-login-btn').onclick = () => {
+    if ($('hive-login-btn').dataset.mode === 'logout'){
+      window.location.href = '/logout';
+    } else {
+      window.location.href = '/login';
+    }
+  };
   $('hive-ask-btn').onclick = async () => {
     const target = $('hive-target').value;
     const prompt = $('hive-prompt').value.trim();
@@ -1043,6 +1074,10 @@ $("continue").onclick = () => { window.location.href = "/"; };
     if (!w.accounts_enabled || w.role === 'owner' || w.role === 'admin'){
       $('hive-open').style.display = 'block';
     }
+    if (w.accounts_enabled && w.username){
+      $('hive-login-btn').textContent = 'Log Out (' + w.username + ')';
+      $('hive-login-btn').dataset.mode = 'logout';
+    }
   }).catch(() => {});
 })();
 </script>
@@ -1079,6 +1114,10 @@ $("continue").onclick = () => { window.location.href = "/"; };
                 self._login_page()
                 return
             self._serve_ui()
+            return
+
+        if route == "/login":
+            self._login_page()
             return
 
         if route == "/logout":
@@ -1173,6 +1212,18 @@ $("continue").onclick = () => { window.location.href = "/"; };
                 self._cors()
                 self.end_headers()
                 self.wfile.write(raw)
+                return
+            if route == "/api/hive/update/check":
+                from . import updater
+
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                branch = (q.get("branch") or [""])[0] or None
+                try:
+                    self._json(200, updater.check_update(branch=branch))
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                except Exception as exc:
+                    self._json(502, {"error": str(exc)})
                 return
             self._json(404, {"error": "unknown hive route"})
             return
@@ -1555,6 +1606,13 @@ $("continue").onclick = () => { window.location.href = "/"; };
                         self._json(400, {"error": "target is required"})
                         return
                     res = hive.sync_from_node(target, strategy=str(payload.get("strategy", "merge")))
+                    self._json(200, res)
+                    return
+                if route == "/api/hive/update":
+                    from . import updater
+
+                    branch = str(payload.get("branch", "")).strip() or None
+                    res = updater.apply_update(branch=branch)
                     self._json(200, res)
                     return
                 self._json(404, {"error": "unknown hive route"})

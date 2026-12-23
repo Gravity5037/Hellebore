@@ -191,10 +191,18 @@ def main():
               st == 200 and card.get("node_id") == "node-phone" and isinstance(card.get("device"), dict),
               str(card.get("device", {}).get("label")))
 
-        # Owner UI contains Hive panel + secret pairing control
+        # Owner UI contains Hive panel + secret pairing + update + login controls
         st, html, _ = http_req(url_a, "/", opener=owner_op)
         check("authenticated owner UI injects Hive panel",
-              st == 200 and 'id="hive-panel"' in html and 'id="hive-open"' in html and 'id="hive-secret-input"' in html)
+              st == 200 and 'id="hive-panel"' in html and 'id="hive-open"' in html
+              and 'id="hive-secret-input"' in html and 'id="hive-update-btn"' in html
+              and 'id="hive-login-btn"' in html)
+
+        # GET /login renders the login/signup page directly (works even before accounts exist)
+        st_login, login_html, _ = http_req(url_b, "/login")
+        check("GET /login serves login/signup page before accounts exist",
+              st_login == 200 and 'id="signup"' in login_html and 'id="signin"' in login_html,
+              f"got {st_login}")
 
         # Hive secret update gate
         st, _, _ = http_req(url_a, "/api/hive/secret", "POST", body={"secret": "short"}, opener=owner_op)

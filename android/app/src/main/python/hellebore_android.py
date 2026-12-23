@@ -7,6 +7,7 @@ from the GitHub repository root at APK build time.
 
 import asyncio
 import os
+import sys
 import threading
 import traceback
 
@@ -39,6 +40,11 @@ def start_node(
     os.environ["ORBITAL_ENGINE_PORT"] = str(engine_port)
     os.environ["ORBITAL_MESH_PORT"] = str(mesh_port)
     os.environ["ORBITAL_ENABLE_SHELL"] = "0"  # no Windows PowerShell on Android
+
+    # Prefer self-updated core/ downloaded into base_dir/override/ over bundled APK files.
+    override_dir = os.path.join(str(base_dir), "override")
+    if os.path.isdir(os.path.join(override_dir, "core")) and override_dir not in sys.path:
+        sys.path.insert(0, override_dir)
 
     if hive_peers:
         os.environ["ORBITAL_HIVE_PEERS"] = str(hive_peers)

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -70,6 +71,7 @@ class MainActivity : AppCompatActivity() {
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        webView.addJavascriptInterface(AndroidBridge(), "HelleboreAndroid")
 
         splash = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#04060B"))
@@ -136,6 +138,21 @@ class MainActivity : AppCompatActivity() {
                 webView.loadUrl(engineUrl)
                 webView.visibility = View.VISIBLE
                 splash.visibility = View.GONE
+            }
+        }
+    }
+
+    inner class AndroidBridge {
+        @JavascriptInterface
+        fun restartApp() {
+            runOnUiThread {
+                stopService(Intent(this@MainActivity, HelleboreService::class.java))
+                val restart = packageManager.getLaunchIntentForPackage(packageName)
+                if (restart != null) {
+                    restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    startActivity(restart)
+                }
+                android.os.Process.killProcess(android.os.Process.myPid())
             }
         }
     }
