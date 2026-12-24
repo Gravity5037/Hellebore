@@ -9,6 +9,7 @@ captures/
 *.token
 engine.token
 accounts.json
+notify.json
 hue.key
 spotify.json
 

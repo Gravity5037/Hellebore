@@ -33,6 +33,7 @@ SUITES = [
     "test_mesh.py",
     "test_hive.py",
     "test_updater.py",
+    "test_honesty_notify.py",
     "test_supervisor.py",
     "test_integration.py",
 ]

@@ -513,8 +513,38 @@ class Handler(BaseHTTPRequestHandler):
  <input id="p" name="password" type="password" autocomplete="current-password">
  <button type="submit">Log in</button>
  <div class="err __ERR__">__MSG__</div>
- <div class="swap">New here? <a id="to-signup">Sign up</a></div>
+ <div class="swap">New here? <a id="to-signup">Sign up</a> &middot; <a id="to-recover">Forgot password?</a></div>
 </form>
+
+<!-- ------------------------------------------------ recover password -->
+<div class="card hidden" id="recover">
+ <h1>Reset password</h1>
+ <p class="sub">Via Email/SMS 6-digit code or 5-word recovery code</p>
+
+ <label for="ru">Username, email, or phone</label>
+ <input id="ru" placeholder="gravity5037">
+
+ <label for="rmode">Method</label>
+ <select id="rmode" style="width:100%;padding:11px 14px;border-radius:999px;background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.12);color:#F0F4FF;font:14px inherit;outline:none">
+   <option value="email">Email 6-digit code</option>
+   <option value="sms">Text (SMS) 6-digit code</option>
+   <option value="code">Offline 5-word recovery code</option>
+ </select>
+
+ <button type="button" id="rsend" style="margin-top:12px;background:rgba(6,182,212,.25);border:1px solid rgba(6,182,212,.5)">Send reset code</button>
+ <div class="ok" id="rec-ok"></div>
+
+ <label for="rcode">Reset code</label>
+ <input id="rcode" placeholder="6-digit code or 5-word code">
+
+ <label for="rpw">New password</label>
+ <input id="rpw" type="password" autocomplete="new-password">
+ <div class="hint">8+ characters.</div>
+
+ <button type="button" id="rsubmit">Reset password</button>
+ <div class="err" id="rec-err"></div>
+ <div class="swap"><a id="rec-back">Back to log in</a></div>
+</div>
 
 <!-- ------------------------------------------------ sign up -->
 <form class="card hidden" id="signup" method="POST" action="/signup">
@@ -569,10 +599,77 @@ const $ = (id) => document.getElementById(id);
 const show = (el) => el.classList.remove("hidden");
 const hide = (el) => el.classList.add("hidden");
 
-$("to-signup").onclick = () => { hide($("signin")); show($("signup"));
+$("to-signup").onclick = () => { hide($("signin")); hide($("recover")); show($("signup"));
                                  $("su").focus(); };
-$("to-signin").onclick = () => { hide($("signup")); show($("signin"));
+$("to-signin").onclick = () => { hide($("signup")); hide($("recover")); show($("signin"));
                                  $("u").focus(); };
+$("to-recover").onclick = () => { hide($("signin")); hide($("signup")); show($("recover"));
+                                  $("ru").focus(); };
+$("rec-back").onclick = () => { hide($("recover")); show($("signin")); $("u").focus(); };
+
+$("rmode").addEventListener("change", () => {
+  $("rsend").style.display = $("rmode").value === "code" ? "none" : "block";
+});
+
+$("rsend").onclick = async () => {
+  $("rec-err").classList.remove("on");
+  $("rec-ok").classList.remove("on");
+  const mode = $("rmode").value;
+  if (mode === "code") return;
+  $("rsend").disabled = true;
+  try {
+    const body = new URLSearchParams({username: $("ru").value.trim(), channel: mode});
+    const r = await fetch("/recover/request", {method: "POST", body: body});
+    const d = await r.json();
+    if (!r.ok || d.error) {
+      $("rec-err").textContent = d.error || "Could not send reset code.";
+      $("rec-err").classList.add("on");
+    } else {
+      $("rec-ok").textContent = "Code sent via " + d.channel + " to " + d.sent_to + " (valid " + d.expires_minutes + " min).";
+      $("rec-ok").classList.add("on");
+    }
+  } catch (e) {
+    $("rec-err").textContent = "Could not reach engine.";
+    $("rec-err").classList.add("on");
+  }
+  $("rsend").disabled = false;
+};
+
+$("rsubmit").onclick = async () => {
+  $("rec-err").classList.remove("on");
+  $("rec-ok").classList.remove("on");
+  const mode = $("rmode").value;
+  const endpoint = mode === "code" ? "/recover" : "/recover/confirm";
+  const body = new URLSearchParams({
+    username: $("ru").value.trim(),
+    code: $("rcode").value.trim(),
+    password: $("rpw").value,
+  });
+  $("rsubmit").disabled = true;
+  try {
+    const r = await fetch(endpoint, {method: "POST", body: body});
+    const d = await r.json();
+    if (!r.ok || d.error) {
+      $("rec-err").textContent = d.error || "Password reset failed.";
+      $("rec-err").classList.add("on");
+      $("rsubmit").disabled = false;
+      return;
+    }
+    if (d.new_recovery_code) {
+      $("code-out").textContent = d.new_recovery_code;
+      hide($("recover"));
+      show($("done"));
+    } else {
+      $("rec-ok").textContent = "Password updated! Redirecting to login...";
+      $("rec-ok").classList.add("on");
+      setTimeout(() => { window.location.href = "/login"; }, 1200);
+    }
+  } catch (e) {
+    $("rec-err").textContent = "Could not reach engine.";
+    $("rec-err").classList.add("on");
+    $("rsubmit").disabled = false;
+  }
+};
 
 // Live username check, so you know before you submit.
 let checkTimer = null;
@@ -719,6 +816,28 @@ $("continue").onclick = () => { window.location.href = "/"; };
     <span id="admin-close" style="cursor:pointer;color:#5A6786">x</span>
   </div>
   <div id="admin-list"></div>
+  <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)">
+    <strong style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#93C5FD">Email / SMS Recovery</strong>
+    <div id="notify-status" style="font-size:11px;color:#94A3B8;margin:4px 0 6px"></div>
+    <input id="nf-host" placeholder="SMTP host (e.g. smtp.gmail.com)" style="width:100%;box-sizing:border-box;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:11px inherit;margin-bottom:5px">
+    <div style="display:flex;gap:5px;margin-bottom:5px">
+      <input id="nf-port" placeholder="587" style="width:70px;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:11px inherit">
+      <input id="nf-user" placeholder="Gmail / SMTP email" style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:11px inherit">
+    </div>
+    <input id="nf-pass" type="password" placeholder="SMTP / Gmail App Password" style="width:100%;box-sizing:border-box;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#F0F4FF;font:11px inherit;margin-bottom:5px">
+    <select id="nf-carrier" style="width:100%;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0B1020;color:#F0F4FF;font:11px inherit;margin-bottom:6px">
+      <option value="">SMS Carrier (optional: for text reset codes)</option>
+      <option value="verizon">Verizon (@vtext.com)</option>
+      <option value="att">AT&amp;T (@txt.att.net)</option>
+      <option value="tmobile">T-Mobile / Mint (@tmomail.net)</option>
+      <option value="fi">Google Fi (@msg.fi.google.com)</option>
+      <option value="cricket">Cricket (@sms.cricketwireless.net)</option>
+      <option value="boost">Boost (@sms.myboostmobile.com)</option>
+      <option value="uscellular">US Cellular (@email.uscc.net)</option>
+      <option value="metro">Metro (@mymetropcs.com)</option>
+    </select>
+    <button id="nf-save" style="width:100%;padding:6px;border-radius:8px;border:none;background:#2563EB;color:#fff;font:600 12px inherit;cursor:pointer">Save Recovery Settings</button>
+  </div>
   <div id="admin-msg" style="margin-top:10px;font-size:12px"></div>
 </div>
 <button id="admin-open" style="display:none;position:fixed;right:18px;bottom:18px;
@@ -785,10 +904,41 @@ $("continue").onclick = () => { window.location.href = "/"; };
     load();
   }
 
+  async function loadNotify(){
+    try {
+      const r = await fetch('/api/notify/config');
+      if (!r.ok) return;
+      const d = await r.json();
+      $('nf-host').value = d.smtp_host || 'smtp.gmail.com';
+      $('nf-port').value = d.smtp_port || 587;
+      $('nf-user').value = d.smtp_user || '';
+      $('nf-carrier').value = d.sms_carrier || '';
+      $('notify-status').textContent = 'Email: ' + (d.email_configured ? 'ready' : 'not set') + ' | SMS: ' + (d.sms_configured ? d.sms_mode : 'not set');
+    } catch(e){}
+  }
+
+  $('nf-save').onclick = async () => {
+    const r = await fetch('/api/notify/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        smtp_host: $('nf-host').value.trim(),
+        smtp_port: $('nf-port').value.trim(),
+        smtp_user: $('nf-user').value.trim(),
+        smtp_pass: $('nf-pass').value,
+        sms_carrier: $('nf-carrier').value,
+      })
+    });
+    const d = await r.json();
+    $('admin-msg').textContent = r.ok ? 'Recovery email/SMS settings saved.' : (d.error || 'Save failed');
+    $('admin-msg').style.color = r.ok ? '#86EFAC' : '#FCA5A5';
+    if (r.ok){ $('nf-pass').value = ''; loadNotify(); }
+  };
+
   $('admin-open').onclick = () => {
     $('admin-panel').style.display = 'block';
     $('admin-open').style.display = 'none';
     load();
+    loadNotify();
   };
   $('admin-close').onclick = () => {
     $('admin-panel').style.display = 'none';
@@ -1179,6 +1329,14 @@ $("continue").onclick = () => { window.location.href = "/"; };
                              "taken": accounts.taken(name)})
             return
 
+        if route == "/api/notify/config":
+            if not self._hive_authed():
+                return
+            from . import notify
+
+            self._json(200, notify.status())
+            return
+
         if route.startswith("/api/hive/"):
             if not self._hive_authed():
                 return
@@ -1464,6 +1622,87 @@ $("continue").onclick = () => { window.location.href = "/"; };
             })
             return
 
+        # --- request a 6-digit email/SMS password reset code
+        if route == "/recover/request":
+            from . import accounts, notify
+
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > 8192:
+                self._json(413, {"error": "payload too large"})
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw) if raw.strip().startswith("{") else {
+                    k: v[0] for k, v in urllib.parse.parse_qs(raw).items()
+                }
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid payload"})
+                return
+            try:
+                res = accounts.request_reset_code(
+                    body.get("username", ""),
+                    channel=body.get("channel", "email"),
+                    carrier=body.get("carrier"),
+                    ip=self.client_address[0] if self.client_address else None,
+                )
+            except (ValueError, notify.NotifyError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, res)
+            return
+
+        # --- confirm 6-digit email/SMS reset code and set new password
+        if route == "/recover/confirm":
+            from . import accounts
+
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > 8192:
+                self._json(413, {"error": "payload too large"})
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            try:
+                body = json.loads(raw) if raw.strip().startswith("{") else {
+                    k: v[0] for k, v in urllib.parse.parse_qs(raw).items()
+                }
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid payload"})
+                return
+            try:
+                res = accounts.reset_with_ephemeral_code(
+                    body.get("username", ""),
+                    body.get("code", ""),
+                    body.get("password", ""),
+                    ip=self.client_address[0] if self.client_address else None,
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, res)
+            return
+
+        if route == "/api/notify/config":
+            if not self._hive_authed():
+                return
+            from . import notify
+
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > 16384:
+                self._json(413, {"error": "payload too large"})
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+            try:
+                payload = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid JSON"})
+                return
+            try:
+                st = notify.configure(**payload)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, st)
+            return
+
         # --- role changes. Every one checks who is asking.
         if route in ("/api/role", "/api/remove"):
             from . import accounts
@@ -1532,6 +1771,14 @@ $("continue").onclick = () => { window.location.href = "/"; };
             )
             self.send_header("Location", "/")
             self.end_headers()
+            return
+
+        if route == "/api/notify/config":
+            if not self._hive_authed():
+                return
+            from . import notify
+
+            self._json(200, notify.status())
             return
 
         if route.startswith("/api/hive/"):

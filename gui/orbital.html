@@ -1048,8 +1048,18 @@ async function runCommand(text) {
   }
   try {
     const d = await api("/api/chat", { method: "POST", body: JSON.stringify({ prompt: text }) });
-    const kind = (d.meta || {}).kind || "";
+    const meta = d.meta || {};
+    const kind = meta.kind || "";
     say("orbital", d.response, kind === "error" ? "msg--err" : "", kind ? "kind: " + kind : "");
+    if (kind === "camera" && meta.result && meta.result.path) {
+      const name = meta.result.path.split(/[\\/]/).pop();
+      const img = document.createElement("img");
+      img.src = `${API}/api/captures?name=${encodeURIComponent(name)}&token=${encodeURIComponent(TOKEN)}`;
+      img.alt = "Camera snapshot";
+      img.style.cssText = "max-width:86%;border-radius:var(--oo-r-md);border:1px solid var(--oo-edge);";
+      $("log").append(img);
+      $("log").scrollTop = $("log").scrollHeight;
+    }
   } catch (e) {
     say("orbital", "Request failed: " + e.message, "msg--err");
   }

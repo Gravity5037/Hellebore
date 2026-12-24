@@ -74,6 +74,20 @@ def available():
         return False, str(exc)
 
 
+def _open_capture(cv2, source):
+    """Open VideoCapture, preferring DirectShow for local webcams on Windows.
+
+    OpenCV's default MSMF backend stalls ~28 seconds on many USB webcams on
+    Windows; CAP_DSHOW opens in ~1-2 seconds. Falls back to default backend.
+    """
+    if os.name == "nt" and isinstance(source, int) and hasattr(cv2, "CAP_DSHOW"):
+        cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+        if cap.isOpened():
+            return cap
+        cap.release()
+    return cv2.VideoCapture(source)
+
+
 def _open(source, timeout=10):
     """Open a capture source. Accepts an index, a URL, or a numeric string."""
     cv2 = _cv2()
@@ -81,7 +95,7 @@ def _open(source, timeout=10):
     if isinstance(source, str) and source.isdigit():
         source = int(source)
 
-    cap = cv2.VideoCapture(source)
+    cap = _open_capture(cv2, source)
     if not cap.isOpened():
         raise CameraUnavailable(
             f"could not open camera source {source!r}. "
@@ -229,7 +243,7 @@ def probe(sources=None):
     sources = sources if sources is not None else range(4)
     found = []
     for idx in sources:
-        cap = cv2.VideoCapture(idx)
+        cap = _open_capture(cv2, idx)
         try:
             if cap.isOpened():
                 ok, frame = cap.read()

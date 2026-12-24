@@ -43,6 +43,10 @@ _SESSIONS = {}      # token -> record
 _FAILURES = {}      # username -> [timestamps]
 _IP_FAILURES = {}   # ip -> [timestamps]
 _IP_BLOCKED = {}    # ip -> unblock time
+_RESET_CODES = {}   # username -> {salt, hash, expires, attempts}
+
+RESET_CODE_TTL = 15 * 60
+RESET_CODE_MAX_ATTEMPTS = 5
 
 def enabled():
     """Accounts are used only if the file exists and ORBITAL_AUTH is not off."""
@@ -200,12 +204,22 @@ def find_user(identifier):
                 return name
 
     digits = _digits(ident)
-    if len(digits) >= 7:
+    norm_d = digits[1:] if len(digits) == 11 and digits.startswith("1") else digits
+    if len(norm_d) >= 7:
+        def _same_phone(stored):
+            sd = _digits(stored)
+            if not sd:
+                return False
+            if sd == digits:
+                return True
+            sd_norm = sd[1:] if len(sd) == 11 and sd.startswith("1") else sd
+            return sd_norm == norm_d
+
         for name, rec in data["users"].items():
-            if _digits(rec.get("phone")) == digits:
+            if _same_phone(rec.get("phone")):
                 return name
             for entry in rec.get("phones") or []:
-                if _digits(entry.get("number")) == digits:
+                if _same_phone(entry.get("number")):
                     return name
 
     return None
@@ -797,6 +811,96 @@ def blocked_addresses():
     now = time.time()
     return {ip: int(until - now) for ip, until in _IP_BLOCKED.items()
             if until > now}
+
+def _mask_email(addr):
+    if not addr or "@" not in addr:
+        return ""
+    local, _, dom = addr.partition("@")
+    return (local[:1] + "***@" + dom) if local else ("***@" + dom)
+
+
+def _mask_phone(num):
+    d = _digits(num)
+    return ("***-***-" + d[-4:]) if len(d) >= 4 else "***"
+
+
+def request_reset_code(identifier, channel="email", carrier=None, ip=None):
+    """Generate and deliver a 15-minute 6-digit password reset code via email or SMS."""
+    username = find_user(identifier)
+    ok, wait = _check_rate(username or str(identifier or ""), ip)
+    if not ok:
+        raise ValueError(f"too many attempts; try again in {wait}s")
+    if not username:
+        raise ValueError("no matching account found")
+
+    rec = _load()["users"].get(username) or {}
+    ch = str(channel or "email").strip().lower()
+    if ch == "email":
+        recipient = (rec.get("email") or "").strip()
+        if not recipient:
+            raise ValueError("that account has no email address on file")
+        masked = _mask_email(recipient)
+    elif ch in ("sms", "text", "phone"):
+        recipient = (rec.get("phone") or "").strip()
+        if not recipient and rec.get("phones"):
+            recipient = (rec["phones"][0].get("number") or "").strip()
+        if not recipient:
+            raise ValueError("that account has no phone number on file")
+        masked = _mask_phone(recipient)
+    else:
+        raise ValueError("channel must be 'email' or 'sms'")
+
+    from . import notify
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    salt, digest = _hash(code)
+    if ch in ("sms", "text", "phone") and carrier:
+        notify.send_sms(recipient, f"Hellebore reset code for {username}: {code} (expires in 15m)", carrier=carrier)
+    else:
+        notify.send_reset_code(ch, recipient, code, username, ttl_minutes=RESET_CODE_TTL // 60)
+
+    with _LOCK:
+        _RESET_CODES[username] = {
+            "salt": salt,
+            "hash": digest,
+            "expires": time.time() + RESET_CODE_TTL,
+            "attempts": 0,
+        }
+    log.info(f"sent {ch} reset code for '{username}' -> {masked}")
+    return {"ok": True, "username": username, "channel": ch, "sent_to": masked, "expires_minutes": RESET_CODE_TTL // 60}
+
+
+def reset_with_ephemeral_code(identifier, code, new_password, ip=None):
+    """Verify a 6-digit email/SMS reset code and update the account password."""
+    username = find_user(identifier)
+    if not username:
+        _record_failure(None, ip)
+        raise ValueError("invalid reset code or account")
+    if len(str(new_password or "")) < 8:
+        raise ValueError("password must be at least 8 characters")
+
+    clean_code = re.sub(r"\s+", "", str(code or ""))
+    with _LOCK:
+        entry = _RESET_CODES.get(username)
+        if not entry or time.time() > entry["expires"]:
+            _RESET_CODES.pop(username, None)
+            _record_failure(username, ip)
+            raise ValueError("reset code expired or not requested")
+        entry["attempts"] += 1
+        if entry["attempts"] > RESET_CODE_MAX_ATTEMPTS:
+            _RESET_CODES.pop(username, None)
+            _record_failure(username, ip)
+            raise ValueError("too many wrong code guesses; request a new code")
+        valid = _verify(clean_code, entry["salt"], entry["hash"])
+        if not valid:
+            _record_failure(username, ip)
+            raise ValueError("incorrect reset code")
+        _RESET_CODES.pop(username, None)
+
+    set_password(username, new_password)
+    log.info(f"password reset via 6-digit code for '{username}'")
+    return {"ok": True, "username": username}
+
 
 def login(identifier, password, ip=None):
     """Verify credentials. Returns a session token, or None."""

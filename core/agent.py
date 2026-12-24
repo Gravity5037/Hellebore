@@ -354,6 +354,13 @@ CLAIM_WORDS = (
     "image saved",
     "has been saved",
     "photo saved",
+    "was generated",
+    "has been generated",
+    "image generated",
+    "generated the image",
+    "generated a picture",
+    "created the image",
+    "i generated",
     "i took",
     "i have taken",
     "i can see",
@@ -375,14 +382,56 @@ NO_CLAIM = ("I did not run anything, so I cannot confirm that. "
 
 
 def guard_claim(reply, steps):
-    """Refuse an answer that describes a tool running when none did."""
-    if steps:
+    """Refuse an answer that describes a tool running when none succeeded."""
+    ran_any = any(
+        isinstance(s, dict)
+        and s.get("outcome") == "ran"
+        and not str(s.get("result", "")).startswith("the tool failed:")
+        for s in (steps or [])
+    )
+    if ran_any:
+        return reply
+    # Backward compatibility with caller-supplied steps dicts that omit 'outcome'
+    if steps and all("outcome" not in s for s in steps):
         return reply
     low = (reply or "").lower()
     for word in CLAIM_WORDS:
         if word in low:
             return NO_CLAIM
     return reply
+
+
+def guard_write_outcome(reply, steps):
+    """Never let a model claim a write tool succeeded when it was declined or failed."""
+    if not steps:
+        return reply
+    succeeded_writes = {
+        s.get("tool")
+        for s in steps
+        if s.get("tool") in WRITE_TOOLS
+        and s.get("outcome") == "ran"
+        and not str(s.get("result", "")).startswith("the tool failed:")
+    }
+    failed_writes = [
+        s for s in steps
+        if s.get("tool") in WRITE_TOOLS and s.get("tool") not in succeeded_writes
+    ]
+    if not failed_writes:
+        return reply
+
+    last = failed_writes[-1]
+    tool = last.get("tool", "action")
+    outcome = last.get("outcome") or last.get("result") or "not executed"
+    if tool == "generate_image":
+        if outcome in ("declined", "needs approval"):
+            return (
+                "No image was generated — write tools in chat are not auto-approved. "
+                "Use /draw <prompt> directly (requires ComfyUI running on NEBULA)."
+            )
+        return f"No image was generated — {last.get('result', outcome)}."
+    if outcome in ("declined", "needs approval"):
+        return f"I did not run '{tool}' ({outcome}), so nothing was changed."
+    return f"'{tool}' did not succeed: {last.get('result', outcome)}."
 
 
 def ask(question, approve=None, model=None, timeout=300):
@@ -429,9 +478,11 @@ def ask(question, approve=None, model=None, timeout=300):
         calls = parse_calls(reply)
 
         if not calls:
+            guarded = guard_write_outcome(reply, steps)
+            guarded = guard_claim(guarded, steps)
             _trace({"question": question[:200], "steps": len(steps),
-                    "outcome": "answered", "reply": reply[:300]})
-            return {"answer": reply, "steps": steps,
+                    "outcome": "answered", "reply": guarded[:300]})
+            return {"answer": guarded, "steps": steps,
                     "calls_made": len(steps)}
 
         call = calls[0]
@@ -448,7 +499,7 @@ def ask(question, approve=None, model=None, timeout=300):
                         "outcome": "refused-no-approver"})
                 messages.append({"role": "assistant", "content": reply})
                 messages.append({"role": "system", "content": result})
-                steps.append({"tool": name, "result": "needs approval"})
+                steps.append({"tool": name, "outcome": "needs approval", "result": "needs approval"})
                 continue
 
             allowed = False
@@ -466,7 +517,7 @@ def ask(question, approve=None, model=None, timeout=300):
                     "content": (f"The user declined '{name}'. "
                                 f"Do not ask again. Answer without it."),
                 })
-                steps.append({"tool": name, "result": "declined"})
+                steps.append({"tool": name, "outcome": "declined", "result": "declined"})
                 continue
 
         elif verdict is False:
@@ -477,7 +528,7 @@ def ask(question, approve=None, model=None, timeout=300):
                 "role": "system",
                 "content": f"That call was rejected: {reason}. Try again.",
             })
-            steps.append({"tool": name, "result": f"rejected: {reason}"})
+            steps.append({"tool": name, "outcome": "rejected", "result": f"rejected: {reason}"})
             continue
 
         key = f"{name}:{json.dumps(cleaned, sort_keys=True)}"
@@ -516,7 +567,7 @@ def ask(question, approve=None, model=None, timeout=300):
             "role": "system",
             "content": f"Result of {name}:\n{result}",
         })
-        steps.append({"tool": name, "result": result[:300]})
+        steps.append({"tool": name, "outcome": "ran", "result": result[:300]})
 
     _trace({"question": question[:200], "steps": len(steps),
             "outcome": "out-of-steps"})
